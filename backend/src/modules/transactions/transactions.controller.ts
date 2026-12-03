@@ -8,10 +8,12 @@ import {
   Delete,
   Query,
   ValidationPipe,
+  BadRequestException,
 } from '@nestjs/common';
 import { TransactionsService } from './transactions.service';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
+import { ImportTransactionsDto } from './dto/import-transactions.dto';
 
 @Controller('transactions')
 export class TransactionsController {
@@ -20,6 +22,19 @@ export class TransactionsController {
   @Post()
   create(@Body(ValidationPipe) createTransactionDto: CreateTransactionDto) {
     return this.transactionsService.create(createTransactionDto);
+  }
+
+  @Post('import')
+  importTransactions(@Body(ValidationPipe) dto: ImportTransactionsDto) {
+    return this.transactionsService.importTransactions(dto);
+  }
+
+  @Post('import/preview')
+  previewImport(@Body('content') content: string) {
+    if (!content || typeof content !== 'string') {
+      throw new BadRequestException('Conteúdo CSV não informado');
+    }
+    return this.transactionsService.parseCsv(content);
   }
 
   @Get()

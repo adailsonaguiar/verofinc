@@ -59,6 +59,28 @@ export class TransactionRepository {
       .exec();
   }
 
+  async findImportDuplicate(
+    account: string,
+    date: Date,
+    amount: number,
+    type: TransactionType,
+    description: string
+  ): Promise<Transaction | null> {
+    const start = new Date(date);
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    return this.transactionModel
+      .findOne({
+        account: new Types.ObjectId(account),
+        date: { $gte: start, $lt: end },
+        amount,
+        type,
+        description,
+      })
+      .exec();
+  }
+
   async findByAccount(accountId: string): Promise<Transaction[]> {
     return this.transactionModel
       .find({ account: accountId })

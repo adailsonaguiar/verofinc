@@ -30,6 +30,7 @@ import {
   ArrowUp,
   Loader2,
   MoreVertical,
+  FileUp,
   Pencil,
   Plus,
   Search,
@@ -37,6 +38,7 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import { CsvImportModal } from '../components/CsvImportModal';
 
 type TabKey = 'todas' | 'entradas' | 'saidas';
 
@@ -54,6 +56,7 @@ export const TransactionsPage: React.FC = () => {
   const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
   const [currentMonth, setCurrentMonth] = useState(new Date().getMonth() + 1);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] =
     useState<Transaction | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -114,11 +117,12 @@ export const TransactionsPage: React.FC = () => {
     if (searchParams.get('new') === '1') setIsModalOpen(true);
   }, [searchParams]);
 
-  const invalidateTransactionData = () =>
-    Promise.all([
+  const invalidateTransactionData = async (): Promise<void> => {
+    await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.transactions.all }),
       queryClient.invalidateQueries({ queryKey: queryKeys.budgets.all }),
     ]);
+  };
 
   const handleCreateTransaction = async (data: CreateTransactionDto) => {
     await transactionService.create(data);
@@ -376,6 +380,13 @@ export const TransactionsPage: React.FC = () => {
           </select>
 
           <button
+            onClick={() => setIsImportModalOpen(true)}
+            className="btn btn-outline shrink-0"
+          >
+            <FileUp className="w-4 h-4" />
+            Importar CSV
+          </button>
+          <button
             onClick={() => setIsModalOpen(true)}
             className="btn btn-primary shrink-0 lg:ml-auto"
           >
@@ -534,6 +545,12 @@ export const TransactionsPage: React.FC = () => {
         }
         initialData={editingTransaction || undefined}
         isEditing={!!editingTransaction}
+      />
+      <CsvImportModal
+        isOpen={isImportModalOpen}
+        accounts={accounts}
+        onClose={() => setIsImportModalOpen(false)}
+        onImported={invalidateTransactionData}
       />
     </div>
   );

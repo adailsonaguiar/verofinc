@@ -4,6 +4,8 @@ import {
   TransactionFilters,
   CreateTransactionDto,
   UpdateTransactionDto,
+  CsvImportPreview,
+  CsvImportRow,
 } from '../types';
 
 async function fetchTransactions(
@@ -85,5 +87,34 @@ export const transactionService = {
 
   async reorder(ids: string[]): Promise<void> {
     await api.post('/transactions/reorder', { ids });
+  },
+
+  async previewCsv(content: string): Promise<CsvImportPreview> {
+    const response = await api.post<CsvImportPreview>('/transactions/import/preview', {
+      content,
+    });
+    return response.data;
+  },
+
+  async importCsv(
+    accountId: string,
+    rows: CsvImportRow[],
+    updateBalance = false
+  ): Promise<{ imported: Transaction[]; skipped: number }> {
+    const payloadRows = rows.map(
+      ({ description, amount, date, type, categoryId, isPayment }) => ({
+        description,
+        amount,
+        date,
+        type,
+        categoryId,
+        isPayment,
+      })
+    );
+    const response = await api.post<{ imported: Transaction[]; skipped: number }>(
+      '/transactions/import',
+      { accountId, rows: payloadRows, updateBalance }
+    );
+    return response.data;
   },
 };
