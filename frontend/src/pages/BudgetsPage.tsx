@@ -194,11 +194,23 @@ export const BudgetsPage: React.FC = () => {
   const totalPct = totalLimit ? Math.round((totalSpent / totalLimit) * 100) : null;
   const available = totalLimit != null ? totalLimit - totalSpent : null;
 
+  const configuredLimitTotal = useMemo(
+    () =>
+      (overview?.items ?? []).reduce(
+        (total, item) => total + (item.limit ?? 0),
+        0
+      ),
+    [overview?.items]
+  );
+
   const sortedItems = useMemo(
     () =>
       [...(overview?.items ?? [])].sort((a, b) => {
-        if (a.limit != null && b.limit == null) return -1;
         if (a.limit == null && b.limit != null) return 1;
+        if (a.limit != null && b.limit == null) return -1;
+        if (a.limit != null && b.limit != null && a.limit !== b.limit) {
+          return b.limit - a.limit;
+        }
         return a.category.name.localeCompare(b.category.name);
       }),
     [overview?.items]
@@ -346,9 +358,15 @@ export const BudgetsPage: React.FC = () => {
               Gastos por categoria neste mês
             </div>
           </div>
-          <span className="text-xs text-navy-500">
-            {sortedItems.filter((i) => i.limit != null).length} definidas
-          </span>
+          <div className="text-right shrink-0">
+            <div className="stat-label">Total configurado</div>
+            <div className="num text-sm text-navy-900 mt-0.5">
+              {brl(configuredLimitTotal)}
+            </div>
+            <div className="text-xs text-navy-500 mt-0.5">
+              {sortedItems.filter((i) => i.limit != null).length} definidas
+            </div>
+          </div>
         </div>
 
         {sortedItems.length > 0 ? (
