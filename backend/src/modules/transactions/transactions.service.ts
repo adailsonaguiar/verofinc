@@ -19,6 +19,8 @@ import { AccountRepository } from '../../repositories/account.repository';
 import { AccountType } from '@/entities/account.entity';
 import { InvoicesService } from '../invoices/invoices.service';
 import { InvoiceStatus } from '../../entities/invoice.entity';
+import { ImportTransactionsDto } from './dto/import-transactions.dto';
+import { CsvParseResult, parseBankStatementCsv } from './csv-import';
 
 @Injectable()
 export class TransactionsService {
@@ -115,7 +117,8 @@ export class TransactionsService {
 
   async create(
     createTransactionDto: CreateTransactionDto,
-    byPassCreditInvoiceCheck = false
+    byPassCreditInvoiceCheck = false,
+    options: { updateBalance?: boolean } = {}
   ): Promise<Transaction> {
     createTransactionDto.amount = createTransactionDto.amount * 100;
 
@@ -191,7 +194,10 @@ export class TransactionsService {
       );
     }
 
-    if (created.status === TransactionStatus.PAID) {
+    if (
+      created.status === TransactionStatus.PAID &&
+      options.updateBalance !== false
+    ) {
       try {
         await this.accountService.updateAccountBalance(
           created.account.toString(),
@@ -266,6 +272,51 @@ export class TransactionsService {
     }
 
     return created;
+  }
+
+  parseCsv(content: string): CsvParseResult {
+    return parseBankStatementCsv(content);
+  }
+
+  async importTransactions(
+    importDto: ImportTransactionsDto
+  ): Promise<{ imported: Transaction[]; skipped: number }> {
+    const account = await this.accountRepository.findById(importDto.accountId);
+    if (!account) {
+      throw new NotFoundException(
+        `Account with ID ${importDto.accountId} not found`
+      );
+    }
+
+    const imported: Transaction[] = [];
+    let skipped = 0;
+    for (const row of importDto.rows) {
+      const transactionData: CreateTransactionDto = {
+        ...row,
+        account: importDto.accountId,
+        status: TransactionStatus.PAID,
+        type: row.type,
+        amount: Math.abs(row.amount),
+      };
+      const duplicate = await this.transactionRepository.findImportDuplicate(
+        importDto.accountId,
+        new Date(row.date),
+        transactionData.amount * 100,
+        transactionData.type,
+        row.description
+      );
+      if (duplicate) {
+        skipped += 1;
+        continue;
+      }
+
+      imported.push(
+        await this.create(transactionData, false, {
+          updateBalance: importDto.updateBalance,
+        })
+      );
+    }
+    return { imported, skipped };
   }
 
   async findAll(): Promise<Transaction[]> {
@@ -391,7 +442,10 @@ export class TransactionsService {
         updateTransactionDto.amount !== undefined
           ? updateTransactionDto.amount
           : original.amount,
-      date: original.date,
+      date:
+        updateTransactionDto.date !== undefined
+          ? this.buildDateWithCurrentTime(updateTransactionDto.date)
+          : original.date,
       type: updateTransactionDto.type || original.type,
       category: updateTransactionDto.categoryId
         ? new Types.ObjectId(updateTransactionDto.categoryId)
@@ -425,7 +479,9 @@ export class TransactionsService {
     }
 
     if (original.invoice && updateData.amount !== original.amount) {
-      const invoice = await this.invoicesService.findById(original.invoice.toString());
+      const invoice = await this.invoicesService.findById(
+        original.invoice.toString()
+      );
       if (
         invoice.paidAmount > 0 ||
         invoice.status === InvoiceStatus.PAID ||

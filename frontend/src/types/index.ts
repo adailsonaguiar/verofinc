@@ -178,3 +178,22 @@ export interface UpdateTransactionDto {
   status?: TransactionStatus;
   account?: string;
 }
+
+export interface CsvImportRow {
+  rowNumber: number;
+  description: string;
+  amount: number;
+  date: string;
+  type: TransactionType;
+  status: TransactionStatus;
+  isPayment: boolean;
+  balance?: number;
+  categoryId: string;
+}
+
+export interface CsvImportPreview {
+  accountNumber?: string;
+  period?: string;
+  rows: Omit<CsvImportRow, 'categoryId'>[];
+  errors: string[];
+}

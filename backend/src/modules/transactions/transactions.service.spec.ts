@@ -31,6 +31,7 @@ describe('TransactionsService', () => {
     getAvailableMonths: Mock;
     reorder: Mock;
     findMaxSortOrderForMonth: Mock;
+    findImportDuplicate: Mock;
   };
   let accountService: {
     updateAccountBalance: Mock;
@@ -84,6 +85,7 @@ describe('TransactionsService', () => {
       getAvailableMonths: vi.fn(),
       reorder: vi.fn(),
       findMaxSortOrderForMonth: vi.fn().mockResolvedValue(0),
+      findImportDuplicate: vi.fn().mockResolvedValue(null),
     };
     accountService = {
       updateAccountBalance: vi.fn().mockResolvedValue(undefined),
@@ -255,6 +257,44 @@ describe('TransactionsService', () => {
     });
   });
 
+  describe('importTransactions', () => {
+    it('imports valid rows and skips matching duplicates', async () => {
+      const account = makeCheckingAccount();
+      accountRepo.findById.mockResolvedValue(account);
+      transactionRepo.findImportDuplicate
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(makeTx());
+      transactionRepo.create.mockResolvedValue(
+        makeTx({ status: TransactionStatus.PAID })
+      );
+
+      const result = await service.importTransactions({
+        accountId: account._id.toString(),
+        rows: [
+          {
+            description: 'Pix enviado — João',
+            amount: 25,
+            date: '2026-05-01',
+            type: TransactionType.EXPENSE,
+            categoryId: new Types.ObjectId().toString(),
+          },
+          {
+            description: 'Pix enviado — João',
+            amount: 25,
+            date: '2026-05-02',
+            type: TransactionType.EXPENSE,
+            categoryId: new Types.ObjectId().toString(),
+          },
+        ],
+        updateBalance: false,
+      });
+
+      expect(result.imported).toHaveLength(1);
+      expect(result.skipped).toBe(1);
+      expect(accountService.updateAccountBalance).not.toHaveBeenCalled();
+    });
+  });
+
   describe('update', () => {
     it('adjusts the invoice total when an existing card purchase amount changes', async () => {
       const card = makeCreditCard();
@@ -301,6 +341,35 @@ describe('TransactionsService', () => {
 
       expect(invoicesService.incrementTotal).not.toHaveBeenCalled();
       expect(invoicesService.decrementTotal).not.toHaveBeenCalled();
+    });
+
+    it('persists the new date when the transaction date is changed', async () => {
+      const account = makeCheckingAccount();
+      const originalDate = new Date('2026-05-01T12:00:00');
+      const purchase = makeTx({ account: account._id, date: originalDate });
+      const expectedDate = new Date(2026, 6, 15, 10, 30, 0, 0);
+
+      vi.useFakeTimers();
+      vi.setSystemTime(expectedDate);
+      try {
+        accountRepo.findById.mockResolvedValue(account);
+        transactionRepo.findById.mockResolvedValue(purchase);
+        transactionRepo.update.mockResolvedValue({
+          ...purchase,
+          date: expectedDate,
+        });
+
+        await service.update(purchase._id.toString(), { date: '2026-07-20' });
+
+        expect(transactionRepo.update).toHaveBeenCalledWith(
+          purchase._id.toString(),
+          expect.objectContaining({
+            date: new Date(2026, 6, 20, 10, 30, 0, 0),
+          })
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('rejects changing the amount of a settled purchase', async () => {
