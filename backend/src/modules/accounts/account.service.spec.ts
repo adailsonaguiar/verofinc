@@ -1,5 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+} from '@nestjs/common';
 import { AccountService } from './account.service';
 import { AccountRepository } from '../../repositories/account.repository';
 import { TransactionsService } from '../transactions/transactions.service';
@@ -21,6 +25,8 @@ describe('AccountService', () => {
     findById: Mock;
     update: Mock;
     delete: Mock;
+    setBalanceIfUnchanged: Mock;
+    incrementBalance: Mock;
   };
   let transactionsService: { create: Mock; findWithFilters: Mock };
   let categoriesService: { findByType: Mock; create: Mock };
@@ -39,6 +45,8 @@ describe('AccountService', () => {
       findById: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
+      setBalanceIfUnchanged: vi.fn(),
+      incrementBalance: vi.fn(),
     };
 
     transactionsService = {
@@ -166,50 +174,66 @@ describe('AccountService', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // updateAccountBalance
+  // updateAccountBalance (atomic increment)
   // ---------------------------------------------------------------------------
   describe('updateAccountBalance', () => {
-    it('should apply a positive amount to the current balance', async () => {
+    it('should apply a positive amount through an atomic increment', async () => {
       const id = makeId().toString();
-      accountRepo.findById.mockResolvedValue({
+      accountRepo.incrementBalance.mockResolvedValue({
         _id: id,
-        initialBalance: 10000,
+        initialBalance: 15000,
       });
 
       await service.updateAccountBalance(id, 5000);
 
-      expect(accountRepo.update).toHaveBeenCalledWith(id, {
-        initialBalance: 15000,
-      });
+      expect(accountRepo.incrementBalance).toHaveBeenCalledWith(id, 5000);
+      expect(accountRepo.update).not.toHaveBeenCalled();
     });
 
-    it('should apply a negative amount without multiplying tens of cents', async () => {
+    it('should apply a negative amount through an atomic increment', async () => {
       const id = makeId().toString();
-      accountRepo.findById.mockResolvedValue({
+      accountRepo.incrementBalance.mockResolvedValue({
         _id: id,
-        initialBalance: 10000,
+        initialBalance: 6000,
       });
 
       await service.updateAccountBalance(id, -4000);
 
-      expect(accountRepo.update).toHaveBeenCalledWith(id, {
-        initialBalance: 6000,
-      });
+      expect(accountRepo.incrementBalance).toHaveBeenCalledWith(id, -4000);
+      expect(accountRepo.update).not.toHaveBeenCalled();
     });
 
-    it('should treat a missing initial balance as zero', async () => {
+    it('should increment the adjusted balance instead of rewriting a stale snapshot', async () => {
       const id = makeId().toString();
-      accountRepo.findById.mockResolvedValue({ _id: id });
-
-      await service.updateAccountBalance(id, 5000);
-
-      expect(accountRepo.update).toHaveBeenCalledWith(id, {
+      const current = {
+        _id: id,
+        type: AccountType.CHECKING,
+        active: true,
+        initialBalance: 0,
+      };
+      accountRepo.findById.mockResolvedValue(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue({
+        ...current,
         initialBalance: 5000,
       });
+      accountRepo.incrementBalance.mockResolvedValue({
+        _id: id,
+        initialBalance: 7500,
+      });
+
+      await service.adjustBalance(id, {
+        balance: 50,
+        expectedBalance: 0,
+      });
+      await service.updateAccountBalance(id, 2500);
+
+      expect(accountRepo.incrementBalance).toHaveBeenCalledWith(id, 2500);
+      expect(accountRepo.update).not.toHaveBeenCalled();
     });
 
     it('should throw when the resulting balance would be negative', async () => {
       const id = makeId().toString();
+      accountRepo.incrementBalance.mockResolvedValue(null);
       accountRepo.findById.mockResolvedValue({ _id: id, initialBalance: 1000 });
 
       await expect(service.updateAccountBalance(id, -2000)).rejects.toThrow(
@@ -219,12 +243,283 @@ describe('AccountService', () => {
     });
 
     it('should throw NotFoundException when the account does not exist', async () => {
+      accountRepo.incrementBalance.mockResolvedValue(null);
       accountRepo.findById.mockResolvedValue(null);
 
       await expect(
         service.updateAccountBalance('nonexistent-id', 5000)
       ).rejects.toThrow(NotFoundException);
       expect(accountRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('should reject non-integer cent amounts without touching the database', async () => {
+      await expect(
+        service.updateAccountBalance(makeId().toString(), 0.5)
+      ).rejects.toThrow(BadRequestException);
+      expect(accountRepo.incrementBalance).not.toHaveBeenCalled();
+    });
+  });
+  // ---------------------------------------------------------------------------
+  // adjustBalance
+  // ---------------------------------------------------------------------------
+  describe('adjustBalance', () => {
+    const checkingAccount = (overrides: Record<string, unknown> = {}) => ({
+      _id: makeId().toString(),
+      name: 'Conta Corrente',
+      type: AccountType.CHECKING,
+      active: true,
+      initialBalance: 100000,
+      ...overrides,
+    });
+    it('should increase the balance and convert reais to cents once', async () => {
+      const current = checkingAccount();
+      const updated = { ...current, initialBalance: 123456 };
+      accountRepo.findById.mockResolvedValue(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue(updated);
+
+      const result = await service.adjustBalance(current._id, {
+        balance: 1234.56,
+        expectedBalance: 1000,
+      });
+
+      expect(accountRepo.setBalanceIfUnchanged).toHaveBeenCalledWith(
+        current._id,
+        100000,
+        123456
+      );
+      expect(result).toEqual(updated);
+      expect(transactionsService.create).not.toHaveBeenCalled();
+      expect(invoicesService.reconcileAccountInvoices).not.toHaveBeenCalled();
+    });
+
+    it('should decrease the balance', async () => {
+      const current = checkingAccount({ initialBalance: 50000 });
+      accountRepo.findById.mockResolvedValue(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue({
+        ...current,
+        initialBalance: 0,
+      });
+
+      await service.adjustBalance(current._id, {
+        balance: 0,
+        expectedBalance: 500,
+      });
+
+      expect(accountRepo.setBalanceIfUnchanged).toHaveBeenCalledWith(
+        current._id,
+        50000,
+        0
+      );
+    });
+
+    it('should convert values with two decimals exactly', async () => {
+      const current = checkingAccount({ initialBalance: 0 });
+      accountRepo.findById.mockResolvedValue(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue(current);
+
+      await service.adjustBalance(current._id, {
+        balance: 0.29,
+        expectedBalance: 0,
+      });
+
+      expect(accountRepo.setBalanceIfUnchanged).toHaveBeenCalledWith(
+        current._id,
+        0,
+        29
+      );
+    });
+
+    it('should accept setting the same balance', async () => {
+      const current = checkingAccount();
+      accountRepo.findById.mockResolvedValue(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue(current);
+
+      await service.adjustBalance(current._id, {
+        balance: 1000,
+        expectedBalance: 1000,
+      });
+
+      expect(accountRepo.setBalanceIfUnchanged).toHaveBeenCalledWith(
+        current._id,
+        100000,
+        100000
+      );
+    });
+
+    it('should treat a missing legacy balance as zero', async () => {
+      const current = checkingAccount({ initialBalance: undefined });
+      accountRepo.findById.mockResolvedValue(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue(current);
+
+      await service.adjustBalance(current._id, {
+        balance: 10,
+        expectedBalance: 0,
+      });
+
+      expect(accountRepo.setBalanceIfUnchanged).toHaveBeenCalledWith(
+        current._id,
+        0,
+        1000
+      );
+    });
+
+    it('should reject an invalid id without querying the database', async () => {
+      await expect(
+        service.adjustBalance('not-an-id', { balance: 10, expectedBalance: 0 })
+      ).rejects.toThrow(BadRequestException);
+      expect(accountRepo.findById).not.toHaveBeenCalled();
+      expect(accountRepo.setBalanceIfUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('should throw NotFoundException when the account does not exist', async () => {
+      accountRepo.findById.mockResolvedValue(null);
+
+      await expect(
+        service.adjustBalance(makeId().toString(), {
+          balance: 10,
+          expectedBalance: 0,
+        })
+      ).rejects.toThrow(NotFoundException);
+      expect(accountRepo.setBalanceIfUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('should reject credit cards', async () => {
+      const card = checkingAccount({ type: AccountType.CREDIT_CARD });
+      accountRepo.findById.mockResolvedValue(card);
+
+      await expect(
+        service.adjustBalance(card._id, { balance: 10, expectedBalance: 0 })
+      ).rejects.toThrow(BadRequestException);
+      expect(accountRepo.setBalanceIfUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('should reject explicitly inactive accounts', async () => {
+      const inactive = checkingAccount({ active: false });
+      accountRepo.findById.mockResolvedValue(inactive);
+
+      await expect(
+        service.adjustBalance(inactive._id, { balance: 10, expectedBalance: 0 })
+      ).rejects.toThrow(BadRequestException);
+      expect(accountRepo.setBalanceIfUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('should defend against unvalidated invalid precision', async () => {
+      const current = checkingAccount();
+      accountRepo.findById.mockResolvedValue(current);
+
+      await expect(
+        service.adjustBalance(current._id, {
+          balance: 1.234,
+          expectedBalance: 0,
+        })
+      ).rejects.toThrow(BadRequestException);
+      expect(accountRepo.setBalanceIfUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('should defend against unvalidated invalid expected precision', async () => {
+      const current = checkingAccount();
+      accountRepo.findById.mockResolvedValue(current);
+
+      await expect(
+        service.adjustBalance(current._id, {
+          balance: 10,
+          expectedBalance: 0.001,
+        })
+      ).rejects.toThrow(BadRequestException);
+      expect(accountRepo.setBalanceIfUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('should reject negative and non-finite values defensively', async () => {
+      const current = checkingAccount();
+      accountRepo.findById.mockResolvedValue(current);
+
+      await expect(
+        service.adjustBalance(current._id, { balance: -1, expectedBalance: 0 })
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.adjustBalance(current._id, {
+          balance: Infinity,
+          expectedBalance: 0,
+        })
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject values whose cents exceed the safe integer range', async () => {
+      const current = checkingAccount();
+      accountRepo.findById.mockResolvedValue(current);
+
+      await expect(
+        service.adjustBalance(current._id, {
+          balance: Number.MAX_SAFE_INTEGER,
+          expectedBalance: 0,
+        })
+      ).rejects.toThrow(BadRequestException);
+      expect(accountRepo.setBalanceIfUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('should use the client expected balance as the concurrency condition', async () => {
+      const current = checkingAccount({ initialBalance: 100000 });
+      accountRepo.findById.mockResolvedValue(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue({
+        ...current,
+        initialBalance: 150000,
+      });
+
+      await service.adjustBalance(current._id, {
+        balance: 1500,
+        expectedBalance: 1000,
+      });
+
+      expect(accountRepo.setBalanceIfUnchanged).toHaveBeenCalledWith(
+        current._id,
+        100000,
+        150000
+      );
+    });
+
+    it('should report a conflict when the balance changed concurrently', async () => {
+      const current = checkingAccount();
+      accountRepo.findById.mockResolvedValueOnce(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue(null);
+      accountRepo.findById.mockResolvedValueOnce({
+        ...current,
+        initialBalance: 1000,
+      });
+
+      await expect(
+        service.adjustBalance(current._id, {
+          balance: 2000,
+          expectedBalance: 1000,
+        })
+      ).rejects.toThrow(ConflictException);
+      expect(accountRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('should report NotFound when the account is removed during the adjustment', async () => {
+      const current = checkingAccount();
+      accountRepo.findById.mockResolvedValueOnce(current);
+      accountRepo.setBalanceIfUnchanged.mockResolvedValue(null);
+      accountRepo.findById.mockResolvedValueOnce(null);
+
+      await expect(
+        service.adjustBalance(current._id, {
+          balance: 2000,
+          expectedBalance: 1000,
+        })
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('should propagate repository errors', async () => {
+      const current = checkingAccount();
+      accountRepo.findById.mockResolvedValue(current);
+      accountRepo.setBalanceIfUnchanged.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        service.adjustBalance(current._id, {
+          balance: 2000,
+          expectedBalance: 1000,
+        })
+      ).rejects.toThrow('db down');
     });
   });
 
@@ -731,7 +1026,9 @@ describe('AccountService', () => {
     it('ignores a previous invoice payment inside the current period', async () => {
       const card = buildCreditCard();
       const checking = buildCheckingAccount();
-      accountRepo.findById.mockResolvedValueOnce(card).mockResolvedValueOnce(checking);
+      accountRepo.findById
+        .mockResolvedValueOnce(card)
+        .mockResolvedValueOnce(checking);
       invoicesService.getOrCreateInvoice.mockResolvedValueOnce({
         _id: makeId(),
         referenceMonth: '2026-11',
@@ -750,22 +1047,35 @@ describe('AccountService', () => {
       ]);
       transactionsService.create.mockResolvedValue({});
 
-      const result = await service.payInvoice(card._id.toString(), checking._id.toString(), 2026, 11);
+      const result = await service.payInvoice(
+        card._id.toString(),
+        checking._id.toString(),
+        2026,
+        11
+      );
 
       expect(result.invoiceAmount).toBe(2376.95);
       expect(invoicesService.markPaidByReferenceMonth).toHaveBeenCalledWith(
-        card._id.toString(), '2026-11', 237695
+        card._id.toString(),
+        '2026-11',
+        237695
       );
     });
 
     it('pays only the remaining balance of a partially paid invoice', async () => {
       const card = buildCreditCard();
       const checking = buildCheckingAccount();
-      accountRepo.findById.mockResolvedValueOnce(card).mockResolvedValueOnce(checking);
+      accountRepo.findById
+        .mockResolvedValueOnce(card)
+        .mockResolvedValueOnce(checking);
       invoicesService.getOrCreateInvoice.mockResolvedValueOnce({
-        _id: makeId(), referenceMonth: '2026-11',
-        startDate: new Date(2026, 9, 11), closingDate: new Date(2026, 10, 10),
-        totalAmount: 20000, paidAmount: 5000, status: 'partially_paid',
+        _id: makeId(),
+        referenceMonth: '2026-11',
+        startDate: new Date(2026, 9, 11),
+        closingDate: new Date(2026, 10, 10),
+        totalAmount: 20000,
+        paidAmount: 5000,
+        status: 'partially_paid',
       });
       transactionsService.findWithFilters.mockResolvedValueOnce([
         { type: TransactionType.EXPENSE, amount: 20000 },
@@ -776,24 +1086,42 @@ describe('AccountService', () => {
       ]);
       transactionsService.create.mockResolvedValue({});
 
-      const result = await service.payInvoice(card._id.toString(), checking._id.toString(), 2026, 11);
+      const result = await service.payInvoice(
+        card._id.toString(),
+        checking._id.toString(),
+        2026,
+        11
+      );
 
       expect(result.invoiceAmount).toBe(150);
       expect(invoicesService.markPaidByReferenceMonth).toHaveBeenCalledWith(
-        card._id.toString(), '2026-11', 20000
+        card._id.toString(),
+        '2026-11',
+        20000
       );
     });
 
     it('rejects paying an invoice that is already paid', async () => {
       const card = buildCreditCard();
       const checking = buildCheckingAccount();
-      accountRepo.findById.mockResolvedValueOnce(card).mockResolvedValueOnce(checking);
+      accountRepo.findById
+        .mockResolvedValueOnce(card)
+        .mockResolvedValueOnce(checking);
       invoicesService.getOrCreateInvoice.mockResolvedValueOnce({
-        status: 'paid', referenceMonth: '2026-11', totalAmount: 20000, paidAmount: 20000,
+        status: 'paid',
+        referenceMonth: '2026-11',
+        totalAmount: 20000,
+        paidAmount: 20000,
       });
 
-      await expect(service.payInvoice(card._id.toString(), checking._id.toString(), 2026, 11))
-        .rejects.toThrow(BadRequestException);
+      await expect(
+        service.payInvoice(
+          card._id.toString(),
+          checking._id.toString(),
+          2026,
+          11
+        )
+      ).rejects.toThrow(BadRequestException);
       expect(transactionsService.create).not.toHaveBeenCalled();
     });
   });

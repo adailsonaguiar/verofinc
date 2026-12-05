@@ -39,10 +39,17 @@ export interface Account {
   name: string;
   type: string;
   active?: boolean;
+  /** Current balance in cents. */
   initialBalance?: number;
   creditLimit?: number;
   closingDay?: number;
   dueDay?: number;
+}
+
+/** Manual balance adjustment payload; both values are expressed in reais. */
+export interface AdjustAccountBalanceDto {
+  balance: number;
+  expectedBalance: number;
 }
 
 export interface TransactionFilters {

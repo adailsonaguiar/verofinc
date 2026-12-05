@@ -1,17 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Pencil, Plus, Trash2, Wallet } from 'lucide-react';
+import { toast } from 'react-toastify';
 import { accountService } from '../services/accountService';
 import { transactionService } from '../services/transactionService';
 import { queryKeys } from '../lib/queryKeys';
-import { Account, Transaction } from '../types';
+import { Account, AdjustAccountBalanceDto, Transaction } from '../types';
 import { TransactionCard } from '../components/TransactionCard';
 import { MonthSelector } from '../components/MonthSelector';
 import { SectionTitle } from '../components/SectionTitle';
 import { SparklineChart } from '../components/SparklineChart';
 import { EmptyState } from '../components/EmptyState';
 import { PageHeading } from '../components/PageHeading';
+import { AccountBalanceAdjustmentForm } from '../components/AccountBalanceAdjustmentForm';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
@@ -35,9 +37,19 @@ export const AccountsPage: React.FC = () => {
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
   const [editing, setEditing] = useState<Account | null>(null);
-  const [selectedAccount, setSelectedAccount] = useState<Account | null>(null);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(
+    null
+  );
+  /** Snapshot of the account whose balance is being adjusted. */
+  const [balanceTarget, setBalanceTarget] = useState<Account | null>(null);
+  const [balanceError, setBalanceError] = useState<string | null>(null);
   const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
   const [currentMonth, setCurrentMonth] = useState(new Date().getMonth() + 1);
+
+  const adjustmentRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLDivElement>(null);
+  /** Element to refocus when the adjustment form closes. */
+  const adjustTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const accountsQuery = useQuery({
     queryKey: queryKeys.accounts.byType('checking'),
@@ -58,15 +70,15 @@ export const AccountsPage: React.FC = () => {
     queryKey: queryKeys.transactions.list({
       year: currentYear,
       month: currentMonth,
-      account: selectedAccount?._id,
+      account: selectedAccountId ?? undefined,
     }),
     queryFn: () =>
       transactionService.getFiltered({
         year: currentYear,
         month: currentMonth,
-        account: selectedAccount?._id,
+        account: selectedAccountId ?? undefined,
       }),
-    enabled: Boolean(selectedAccount),
+    enabled: Boolean(selectedAccountId),
   });
 
   const accounts = useMemo(
@@ -117,13 +129,20 @@ export const AccountsPage: React.FC = () => {
 
   useEffect(() => {
     if (accounts.length === 0) {
-      if (selectedAccount) setSelectedAccount(null);
+      if (selectedAccountId) setSelectedAccountId(null);
       return;
     }
-    if (!accounts.some((account) => account._id === selectedAccount?._id)) {
-      setSelectedAccount(accounts[0]);
+    if (!accounts.some((account) => account._id === selectedAccountId)) {
+      setSelectedAccountId(accounts[0]._id);
     }
-  }, [accounts, selectedAccount]);
+  }, [accounts, selectedAccountId]);
+
+  // Derive from the latest query data so refreshes never leave a stale
+  // snapshot in the statement header.
+  const selectedAccount = useMemo(
+    () => accounts.find((account) => account._id === selectedAccountId) ?? null,
+    [accounts, selectedAccountId]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,7 +173,8 @@ export const AccountsPage: React.FC = () => {
     if (!window.confirm('Remover esta conta?')) return;
     try {
       await accountService.delete(acc._id);
-      if (selectedAccount?._id === acc._id) setSelectedAccount(null);
+      if (selectedAccountId === acc._id) setSelectedAccountId(null);
+      if (balanceTarget?._id === acc._id) closeAdjustment();
       await queryClient.invalidateQueries({
         queryKey: queryKeys.accounts.all,
       });
@@ -186,8 +206,101 @@ export const AccountsPage: React.FC = () => {
   };
 
   const openStatement = (acc: Account) => {
-    setSelectedAccount(acc);
+    setSelectedAccountId(acc._id);
     window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+  };
+
+  const openAdjustment = (
+    acc: Account,
+    trigger: HTMLButtonElement | null
+  ) => {
+    adjustTriggerRef.current = trigger;
+    setBalanceTarget(acc);
+    setBalanceError(null);
+    // Wait for the form to mount before moving focus to it.
+    requestAnimationFrame(() => {
+      adjustmentRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    });
+  };
+
+  const closeAdjustment = () => {
+    setBalanceTarget(null);
+    setBalanceError(null);
+    const trigger = adjustTriggerRef.current;
+    adjustTriggerRef.current = null;
+    requestAnimationFrame(() => {
+      if (trigger?.isConnected) trigger.focus();
+      else headingRef.current?.focus();
+    });
+  };
+
+  // A deleted account leaves no trigger to focus; fall back to the heading.
+  useEffect(() => {
+    if (
+      balanceTarget &&
+      !accountsQuery.isPending &&
+      !accounts.some((account) => account._id === balanceTarget._id)
+    ) {
+      closeAdjustment();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountsQuery.isPending, accounts, balanceTarget?._id]);
+
+  const adjustmentMutation = useMutation({
+    mutationFn: ({
+      accountId,
+      data,
+    }: {
+      accountId: string;
+      data: AdjustAccountBalanceDto;
+    }) => accountService.adjustBalance(accountId, data),
+    retry: false,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.accounts.all,
+      });
+      closeAdjustment();
+      toast.success('Saldo atualizado.');
+    },
+    onError: (error) => {
+      const status =
+        (error as { response?: { status?: number } })?.response?.status ?? 0;
+      if (status === 409) {
+        setBalanceError(
+          'O saldo mudou. Reabra o ajuste para conferir o valor atualizado.'
+        );
+        // Refresh the cards so the retry starts from the current value.
+        void accountsQuery.refetch();
+        return;
+      }
+      if (status === 400) {
+        setBalanceError('Revise o saldo informado e tente novamente.');
+        return;
+      }
+      if (status === 404) {
+        setBalanceError('Esta conta não foi encontrada.');
+        return;
+      }
+      setBalanceError(
+        'Não foi possível atualizar o saldo. Verifique a conexão e tente novamente.'
+      );
+    },
+  });
+
+  const handleAdjustSubmit = async (data: AdjustAccountBalanceDto) => {
+    if (!balanceTarget || adjustmentMutation.isPending) return;
+    setBalanceError(null);
+    try {
+      await adjustmentMutation.mutateAsync({
+        accountId: balanceTarget._id,
+        data,
+      });
+    } catch {
+      // Errors are surfaced by the mutation's onError; keep the form open.
+    }
   };
 
   const totalBalance = accounts.reduce(
@@ -233,23 +346,43 @@ export const AccountsPage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 px-4 pb-8 pt-8 md:px-[50px] md:pt-12">
-      <PageHeading
-        title="Contas"
-        subtitle="Saldo consolidado e extrato por conta corrente."
-        actions={
-          <button
-            onClick={() => {
-              setShowForm(true);
-              setEditing(null);
-              setName('');
-            }}
-            className="btn btn-primary"
-          >
-            <Plus className="w-4 h-4" />
-            Nova conta
-          </button>
-        }
-      />
+      <div
+        ref={headingRef}
+        tabIndex={-1}
+        className="outline-none"
+        aria-live="polite"
+      >
+        <PageHeading
+          title="Contas"
+          subtitle="Saldo consolidado e extrato por conta corrente."
+          actions={
+            <button
+              onClick={() => {
+                setShowForm(true);
+                setEditing(null);
+                setName('');
+              }}
+              className="btn btn-primary"
+            >
+              <Plus className="w-4 h-4" />
+              Nova conta
+            </button>
+          }
+        />
+      </div>
+
+      {balanceTarget && (
+        <div ref={adjustmentRef}>
+          <AccountBalanceAdjustmentForm
+            key={balanceTarget._id}
+            account={balanceTarget}
+            pending={adjustmentMutation.isPending}
+            error={balanceError}
+            onSubmit={handleAdjustSubmit}
+            onCancel={closeAdjustment}
+          />
+        </div>
+      )}
 
       {showForm && (
         <form onSubmit={handleSubmit} className="card p-6">
@@ -367,6 +500,17 @@ export const AccountsPage: React.FC = () => {
                     Nova transação
                   </button>
                 </div>
+                {acc.active !== false && (
+                  <button
+                    type="button"
+                    onClick={(event) =>
+                      openAdjustment(acc, event.currentTarget)
+                    }
+                    className="mt-2 w-full text-center text-xs text-navy-500 underline-offset-4 transition-colors hover:text-gold-600 hover:underline"
+                  >
+                    Ajustar saldo
+                  </button>
+                )}
               </div>
             );
           })}

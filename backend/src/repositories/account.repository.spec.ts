@@ -27,6 +27,7 @@ describe('AccountRepository', () => {
     MockModel.findById = vi.fn();
     MockModel.findByIdAndUpdate = vi.fn();
     MockModel.findByIdAndDelete = vi.fn();
+    MockModel.findOneAndUpdate = vi.fn();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -159,6 +160,135 @@ describe('AccountRepository', () => {
       MockModel.findByIdAndDelete.mockReturnValue(withExec(null));
 
       const result = await repository.delete('nonexistent');
+
+      expect(result).toBeNull();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // setBalanceIfUnchanged
+  // ---------------------------------------------------------------------------
+  describe('setBalanceIfUnchanged', () => {
+    const ACCOUNT_ID = '64b000000000000000000001';
+
+    it('should conditionally set the balance for an active checking account', async () => {
+      const updated = { _id: ACCOUNT_ID, initialBalance: 123456 };
+      MockModel.findOneAndUpdate.mockReturnValue(withExec(updated));
+
+      const result = await repository.setBalanceIfUnchanged(
+        ACCOUNT_ID,
+        100000,
+        123456
+      );
+
+      expect(MockModel.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          _id: ACCOUNT_ID,
+          initialBalance: { $eq: 100000 },
+          type: AccountType.CHECKING,
+          active: { $ne: false },
+        },
+        { $set: { initialBalance: 123456 } },
+        { new: true, runValidators: true }
+      );
+      expect(result).toEqual(updated);
+    });
+
+    it('should treat an expected zero as zero or a missing legacy field', async () => {
+      MockModel.findOneAndUpdate.mockReturnValue(withExec(null));
+
+      await repository.setBalanceIfUnchanged(ACCOUNT_ID, 0, 50);
+
+      const [filter] = MockModel.findOneAndUpdate.mock.calls[0];
+      expect(filter.initialBalance).toEqual({ $in: [0, null] });
+    });
+
+    it('should only use $set and never upsert', async () => {
+      MockModel.findOneAndUpdate.mockReturnValue(withExec({}));
+
+      await repository.setBalanceIfUnchanged(ACCOUNT_ID, 100, 200);
+
+      const [, update, options] = MockModel.findOneAndUpdate.mock.calls[0];
+      expect(Object.keys(update)).toEqual(['$set']);
+      expect(options.upsert).toBeUndefined();
+    });
+
+    it('should return null when the conditional write does not match', async () => {
+      MockModel.findOneAndUpdate.mockReturnValue(withExec(null));
+
+      const result = await repository.setBalanceIfUnchanged(
+        ACCOUNT_ID,
+        100,
+        200
+      );
+
+      expect(result).toBeNull();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // incrementBalance
+  // ---------------------------------------------------------------------------
+  describe('incrementBalance', () => {
+    const ACCOUNT_ID = '64b000000000000000000002';
+
+    it('should $inc the balance and guard the resulting safe non-negative range', async () => {
+      const updated = { _id: ACCOUNT_ID, initialBalance: 15000 };
+      MockModel.findOneAndUpdate.mockReturnValue(withExec(updated));
+
+      const result = await repository.incrementBalance(ACCOUNT_ID, 5000);
+
+      expect(MockModel.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          $and: [
+            { _id: ACCOUNT_ID },
+            {
+              $expr: {
+                $and: [
+                  {
+                    $gte: [
+                      { $add: [{ $ifNull: ['$initialBalance', 0] }, 5000] },
+                      0,
+                    ],
+                  },
+                  {
+                    $lte: [
+                      { $add: [{ $ifNull: ['$initialBalance', 0] }, 5000] },
+                      Number.MAX_SAFE_INTEGER,
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        { $inc: { initialBalance: 5000 } },
+        { new: true, runValidators: true }
+      );
+      expect(result).toEqual(updated);
+    });
+
+    it('should support negative amounts without an upsert', async () => {
+      MockModel.findOneAndUpdate.mockReturnValue(withExec({}));
+
+      await repository.incrementBalance(ACCOUNT_ID, -4000);
+
+      const [, update, options] = MockModel.findOneAndUpdate.mock.calls[0];
+      expect(update).toEqual({ $inc: { initialBalance: -4000 } });
+      expect(options.upsert).toBeUndefined();
+    });
+
+    it('should reject non-integer amounts before touching the database', async () => {
+      const result = await repository.incrementBalance(ACCOUNT_ID, 0.5);
+
+      expect(result).toBeNull();
+      expect(MockModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('should return null when the conditional write does not match', async () => {
+      MockModel.findOneAndUpdate.mockReturnValue(withExec(null));
+
+      const result = await repository.incrementBalance(ACCOUNT_ID, -1);
 
       expect(result).toBeNull();
     });
