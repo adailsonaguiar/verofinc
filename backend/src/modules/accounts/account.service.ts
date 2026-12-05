@@ -2,9 +2,11 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Inject,
   forwardRef,
 } from '@nestjs/common';
+import { isValidObjectId } from 'mongoose';
 import { AccountRepository } from '../../repositories/account.repository';
 import { Account, AccountType } from '../../entities/account.entity';
 import {
@@ -15,6 +17,26 @@ import { TransactionsService } from '../transactions/transactions.service';
 import { CategoriesService } from '../categories/categories.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { InvoiceStatus } from '../../entities/invoice.entity';
+import { AdjustAccountBalanceDto } from './dto/adjust-account-balance.dto';
+
+/** class-validator already rejects strings and excess decimals; this guards
+ * unsafe cent precision so unvalidated callers cannot round silently. */
+const toCents = (value: number): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new BadRequestException('Balance must be a non-negative amount');
+  }
+
+  const cents = Math.round(value * 100);
+  if (!Number.isSafeInteger(cents)) {
+    throw new BadRequestException('Balance is too large');
+  }
+  // A displacement beyond floating-point noise means more than two decimals.
+  if (Math.abs(value * 100 - cents) > 1e-6) {
+    throw new BadRequestException('Balance must have at most two decimals');
+  }
+
+  return cents;
+};
 
 @Injectable()
 export class AccountService {
@@ -39,16 +61,65 @@ export class AccountService {
   }
 
   async updateAccountBalance(accountId: string, amount: number): Promise<void> {
-    const account = await this.findById(accountId);
-    const newBalance = (account.initialBalance || 0) + amount;
-
-    if (newBalance < 0) {
-      throw new Error(`Insufficient funds in account ID ${accountId}`);
+    if (!Number.isSafeInteger(amount)) {
+      throw new BadRequestException(
+        'Balance amount must be an integer in cents'
+      );
     }
 
-    await this.accountRepository.update(accountId, {
-      initialBalance: newBalance,
-    });
+    const updated = await this.accountRepository.incrementBalance(
+      accountId,
+      amount
+    );
+
+    if (!updated) {
+      // Distinguishes a missing account (findById throws 404) from the
+      // conditional update rejecting a negative or overflowing balance.
+      await this.findById(accountId);
+      throw new Error(`Insufficient funds in account ID ${accountId}`);
+    }
+  }
+
+  /**
+   * Replaces the current balance of a checking account without creating a
+   * transaction. The write only succeeds while the account still holds the
+   * balance the client displayed, so concurrent movements are never lost.
+   */
+  async adjustBalance(
+    id: string,
+    data: AdjustAccountBalanceDto
+  ): Promise<Account> {
+    if (!isValidObjectId(id)) {
+      throw new BadRequestException('Invalid account ID');
+    }
+
+    const expectedCents = toCents(data?.expectedBalance);
+    const balanceCents = toCents(data?.balance);
+
+    const account = await this.findById(id);
+    if (account.type !== AccountType.CHECKING) {
+      throw new BadRequestException(
+        'Only checking accounts have an adjustable balance'
+      );
+    }
+    if (account.active === false) {
+      throw new BadRequestException('Inactive accounts cannot be adjusted');
+    }
+
+    const updated = await this.accountRepository.setBalanceIfUnchanged(
+      id,
+      expectedCents,
+      balanceCents
+    );
+    if (updated) return updated;
+
+    const stillExists = await this.accountRepository.findById(id);
+    if (!stillExists) {
+      throw new NotFoundException(`Account with ID ${id} not found`);
+    }
+    throw new ConflictException(
+      'Account balance changed since it was read. Reload and try again.'
+    );
   }
 
   async findById(id: string) {

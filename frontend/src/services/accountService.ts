@@ -1,5 +1,5 @@
-import api from './api';
-import { Account } from '../types';
+import api, { clearOfflineCache } from './api';
+import { Account, AdjustAccountBalanceDto } from '../types';
 
 export const accountService = {
   async getAll(): Promise<Account[]> {
@@ -36,6 +36,16 @@ export const accountService = {
   },
   async delete(id: string): Promise<void> {
     await api.delete(`/accounts/${id}`);
+  },
+  async adjustBalance(
+    id: string,
+    data: AdjustAccountBalanceDto
+  ): Promise<Account> {
+    const res = await api.patch<Account>(`/accounts/${id}/balance`, data);
+    // Cached GET responses still carry the previous balance; drop them so the
+    // offline fallback never resurrects a value the user just replaced.
+    clearOfflineCache();
+    return res.data;
   },
   async payInvoice(
     creditCardId: string,

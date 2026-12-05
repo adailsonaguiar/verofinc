@@ -1,7 +1,15 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+  RequestMethod,
+} from '@nestjs/common';
+import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { AccountsController } from './accounts.controller';
 import { AccountService } from './account.service';
 import { AccountType } from '../../entities/account.entity';
+import { PUBLIC_KEY } from '../auth/public.decorator';
 import { Types } from 'mongoose';
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 
@@ -15,6 +23,7 @@ describe('AccountsController', () => {
     update: Mock;
     delete: Mock;
     payInvoice: Mock;
+    adjustBalance: Mock;
   };
 
   const makeId = () => new Types.ObjectId().toString();
@@ -28,6 +37,7 @@ describe('AccountsController', () => {
       update: vi.fn(),
       delete: vi.fn(),
       payInvoice: vi.fn(),
+      adjustBalance: vi.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -138,6 +148,62 @@ describe('AccountsController', () => {
 
       expect(accountService.delete).toHaveBeenCalledWith(id);
       expect(result).toEqual(deleted);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // PATCH /accounts/:id/balance
+  // ---------------------------------------------------------------------------
+  describe('adjustBalance', () => {
+    it('should delegate to accountService.adjustBalance with the payload intact', async () => {
+      const id = makeId();
+      const body = { balance: 1234.56, expectedBalance: 1000 };
+      const updated = { _id: id, initialBalance: 123456 };
+      accountService.adjustBalance.mockResolvedValue(updated);
+
+      const result = await controller.adjustBalance(id, body);
+
+      expect(accountService.adjustBalance).toHaveBeenCalledWith(id, body);
+      expect(result).toEqual(updated);
+    });
+
+    it('should propagate bad request, not found and conflict errors', async () => {
+      const id = makeId();
+      const body = { balance: 10, expectedBalance: 0 };
+
+      accountService.adjustBalance.mockRejectedValueOnce(
+        new BadRequestException()
+      );
+      await expect(controller.adjustBalance(id, body)).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      accountService.adjustBalance.mockRejectedValueOnce(
+        new NotFoundException()
+      );
+      await expect(controller.adjustBalance(id, body)).rejects.toBeInstanceOf(
+        NotFoundException
+      );
+
+      accountService.adjustBalance.mockRejectedValueOnce(
+        new ConflictException()
+      );
+      await expect(controller.adjustBalance(id, body)).rejects.toBeInstanceOf(
+        ConflictException
+      );
+    });
+
+    it('should expose PATCH :id/balance without marking it public', () => {
+      const handler = AccountsController.prototype.adjustBalance;
+
+      expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':id/balance');
+      expect(Reflect.getMetadata(METHOD_METADATA, handler)).toBe(
+        RequestMethod.PATCH
+      );
+      expect(Reflect.getMetadata(PUBLIC_KEY, handler)).toBeUndefined();
+      expect(
+        Reflect.getMetadata(PUBLIC_KEY, AccountsController)
+      ).toBeUndefined();
     });
   });
 

@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { Account } from '../../entities/account.entity';
 import { AccountService } from './account.service';
+import { AdjustAccountBalanceDto } from './dto/adjust-account-balance.dto';
 
 @Controller('accounts')
 export class AccountsController {
@@ -39,6 +40,14 @@ export class AccountsController {
     @Body(ValidationPipe) body: Partial<Account>
   ) {
     return this.accountService.update(id, body, true);
+  }
+
+  @Patch(':id/balance')
+  adjustBalance(
+    @Param('id') id: string,
+    @Body(ValidationPipe) body: AdjustAccountBalanceDto
+  ) {
+    return this.accountService.adjustBalance(id, body);
   }
 
   @Delete(':id')
