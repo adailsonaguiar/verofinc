@@ -7,6 +7,7 @@ import {
   Target,
   FolderOpen,
   CalendarClock,
+  Activity,
 } from 'lucide-react';
 
 export interface NavItem {
@@ -26,6 +27,7 @@ export const MAIN_NAV: NavItem[] = [
 /** Every page, shown in the full-options menu. */
 export const ALL_NAV: NavItem[] = [
   { path: '/', label: 'Visão geral', icon: LayoutDashboard },
+  { path: '/financial-health', label: 'Diagnóstico financeiro', icon: Activity },
   { path: '/transactions', label: 'Transações', icon: ArrowLeftRight },
   { path: '/scheduled-payments', label: 'Vencimentos', icon: CalendarClock },
   { path: '/budgets', label: 'Orçamento', icon: Target },

@@ -9,6 +9,7 @@ import {
 import { TransactionsPage } from './pages/TransactionsPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { FinancialHealthPage } from './pages/FinancialHealthPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { Menu } from './components/Menu';
 import { Header } from './components/Header';
@@ -88,6 +89,7 @@ function App() {
             }
           >
             <Route path="/" element={<DashboardPage />} />
+            <Route path="/financial-health" element={<FinancialHealthPage />} />
             <Route path="/budgets" element={<BudgetsPage />} />
             <Route path="/categories" element={<CategoriesPage />} />
             <Route path="/transactions" element={<TransactionsPage />} />
