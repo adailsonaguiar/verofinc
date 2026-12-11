@@ -132,11 +132,11 @@ export const DashboardPage: React.FC = () => {
       ) : (
         <>
           <section aria-label="Resumo financeiro do mês" className="card overflow-hidden">
-            <div className="grid gap-px bg-bone-divider sm:grid-cols-3">
+            <div className="grid gap-px bg-bone-divider sm:grid-cols-2 lg:grid-cols-5">
               <div className="bg-[#121214] p-5 md:p-7">
-                <p className="text-sm text-navy-500">Já gastei</p>
-                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{formatCurrency(snapshot.spent)}</p>
-                <p className="mt-2 text-xs text-navy-500">Despesas registradas, sem repetir faturas pagas</p>
+                <p className="text-sm text-navy-500">Orçamento do mês</p>
+                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{snapshot.limit != null ? formatCurrency(snapshot.limit) : '—'}</p>
+                <p className="mt-2 text-xs text-navy-500">{snapshot.limit != null ? 'Limite geral definido para o mês' : 'Orçamento do mês não definido'}</p>
               </div>
               <div className="bg-[#121214] p-5 md:p-7">
                 <p className="text-sm text-navy-500">Já recebi</p>
@@ -144,9 +144,19 @@ export const DashboardPage: React.FC = () => {
                 <p className="mt-2 text-xs text-navy-500">Receitas marcadas como recebidas</p>
               </div>
               <div className="bg-[#121214] p-5 md:p-7">
+                <p className="text-sm text-navy-500">Já gastei</p>
+                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{formatCurrency(snapshot.spent)}</p>
+                <p className="mt-2 text-xs text-navy-500">Despesas registradas, sem repetir faturas pagas</p>
+              </div>
+              <div className="bg-[#121214] p-5 md:p-7">
+                <p className="text-sm text-navy-500">Agendado</p>
+                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{formatCurrency(snapshot.pending)}</p>
+                <p className="mt-2 text-xs text-navy-500">Despesas agendadas pendentes</p>
+              </div>
+              <div className="bg-[#121214] p-5 md:p-7">
                 <p className="text-sm text-navy-500">Total previsto de gastos</p>
-                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{snapshot.limit != null ? formatCurrency(snapshot.limit) : '—'}</p>
-                <p className="mt-2 text-xs text-navy-500">{snapshot.limit != null ? 'Limite geral definido no orçamento do mês' : 'Orçamento do mês não definido'}</p>
+                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{formatCurrency(snapshot.forecast)}</p>
+                <p className="mt-2 text-xs text-navy-500">Despesas registradas + agendadas</p>
               </div>
             </div>
           </section>
