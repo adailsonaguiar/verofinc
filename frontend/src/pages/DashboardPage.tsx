@@ -145,8 +145,8 @@ export const DashboardPage: React.FC = () => {
               </div>
               <div className="bg-[#121214] p-5 md:p-7">
                 <p className="text-sm text-navy-500">Total previsto de gastos</p>
-                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{formatCurrency(snapshot.forecast)}</p>
-                <p className="mt-2 text-xs text-navy-500">{formatCurrency(snapshot.spent)} registrados + {formatCurrency(snapshot.pending)} agendados</p>
+                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{snapshot.limit != null ? formatCurrency(snapshot.limit) : '—'}</p>
+                <p className="mt-2 text-xs text-navy-500">{snapshot.limit != null ? 'Limite geral definido no orçamento do mês' : 'Orçamento do mês não definido'}</p>
               </div>
             </div>
           </section>
