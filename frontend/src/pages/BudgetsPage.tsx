@@ -20,6 +20,7 @@ import { budgetService } from '../services/budgetService';
 import { queryKeys } from '../lib/queryKeys';
 import type { BudgetCategoryItem } from '../types';
 import { formatCurrency } from '../utils/transactions';
+import { budgetTotals } from '../utils/budgetTotals';
 import { MonthSelector } from '../components/MonthSelector';
 import { SectionTitle } from '../components/SectionTitle';
 import { EmptyState } from '../components/EmptyState';
@@ -194,13 +195,9 @@ export const BudgetsPage: React.FC = () => {
   const totalPct = totalLimit ? Math.round((totalSpent / totalLimit) * 100) : null;
   const available = totalLimit != null ? totalLimit - totalSpent : null;
 
-  const configuredLimitTotal = useMemo(
-    () =>
-      (overview?.items ?? []).reduce(
-        (total, item) => total + (item.limit ?? 0),
-        0
-      ),
-    [overview?.items]
+  const categoryTotals = useMemo(
+    () => budgetTotals(overview?.items ?? [], totalSpent),
+    [overview?.items, totalSpent]
   );
 
   const sortedItems = useMemo(
@@ -309,13 +306,13 @@ export const BudgetsPage: React.FC = () => {
 
         <div className="grid grid-cols-3 gap-4 mt-6">
           <div>
-            <div className="stat-label">Gasto</div>
+            <div className="stat-label">Gasto real no mês</div>
             <div className="num text-xl md:text-2xl text-navy-900 mt-1.5">
               {brl(totalSpent)}
             </div>
           </div>
           <div>
-            <div className="stat-label">Limite</div>
+            <div className="stat-label">Limite geral</div>
             <div className="num text-xl md:text-2xl text-navy-900 mt-1.5">
               {totalLimit != null ? brl(totalLimit) : '—'}
             </div>
@@ -349,23 +346,35 @@ export const BudgetsPage: React.FC = () => {
 
       {/* Per-category limits */}
       <div className="card">
-        <div className="px-5 py-4 border-b border-bone-divider flex items-center justify-between">
-          <div>
-            <div className="font-display text-lg text-navy-900">
-              Limites por categoria
+        <div className="px-5 py-4 border-b border-bone-divider">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <div className="font-display text-lg text-navy-900">
+                Limites por categoria
+              </div>
+              <div className="text-xs text-navy-500 mt-0.5">
+                Gastos por categoria neste mês
+              </div>
             </div>
-            <div className="text-xs text-navy-500 mt-0.5">
-              Gastos por categoria neste mês
+            <div className="text-right shrink-0">
+              <div className="stat-label">Total das metas</div>
+              <div className="num text-sm text-navy-900 mt-0.5">
+                {brl(categoryTotals.goals)}
+              </div>
+              <div className="text-xs text-navy-500 mt-0.5">
+                {sortedItems.filter((i) => i.limit != null).length} definidas
+              </div>
             </div>
           </div>
-          <div className="text-right shrink-0">
-            <div className="stat-label">Total configurado</div>
-            <div className="num text-sm text-navy-900 mt-0.5">
-              {brl(configuredLimitTotal)}
+          <div className="mt-4 border-t border-bone-divider pt-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <span className="text-sm text-navy-900">Previsão ajustada por categoria</span>
+              <span className="num text-sm text-navy-900">{brl(categoryTotals.adjusted)}</span>
             </div>
-            <div className="text-xs text-navy-500 mt-0.5">
-              {sortedItems.filter((i) => i.limit != null).length} definidas
-            </div>
+            <p className="mt-1 text-xs text-navy-500">
+              Soma das metas, substituindo-as pelo gasto quando ultrapassadas, e incluindo gastos sem meta.
+              Não inclui gastos futuros ainda não registrados.
+            </p>
           </div>
         </div>
 
