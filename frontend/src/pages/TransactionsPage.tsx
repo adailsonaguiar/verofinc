@@ -140,6 +140,8 @@ export const TransactionsPage: React.FC = () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.transactions.all }),
       queryClient.invalidateQueries({ queryKey: queryKeys.budgets.all }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.invoices.all }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.accounts.all }),
     ]);
   };
 
