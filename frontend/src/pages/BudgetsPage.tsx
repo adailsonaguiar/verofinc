@@ -22,7 +22,6 @@ import type { BudgetCategoryItem } from '../types';
 import { formatCurrency } from '../utils/transactions';
 import { budgetTotals } from '../utils/budgetTotals';
 import { MonthSelector } from '../components/MonthSelector';
-import { SectionTitle } from '../components/SectionTitle';
 import { EmptyState } from '../components/EmptyState';
 import { BudgetProgressBar } from '../components/BudgetProgressBar';
 import { Button } from '../components/Button';
@@ -71,6 +70,8 @@ interface LimitEditorProps {
   onSave: (limit: number) => Promise<void>;
   onRemove?: () => Promise<void>;
   onCancel: () => void;
+  label?: string;
+  allowZero?: boolean;
 }
 
 const LimitEditor: React.FC<LimitEditorProps> = ({
@@ -78,9 +79,14 @@ const LimitEditor: React.FC<LimitEditorProps> = ({
   onSave,
   onRemove,
   onCancel,
+  label = 'Valor do limite',
+  allowZero = false,
 }) => {
-  const [value, setValue] = useState(moneyToInput(initial));
+  const [value, setValue] = useState(
+    allowZero && initial === 0 ? formatMoneyInput('0') : moneyToInput(initial)
+  );
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const digits = e.target.value.replace(/\D/g, '').slice(0, 12);
@@ -89,17 +95,21 @@ const LimitEditor: React.FC<LimitEditorProps> = ({
 
   const handleSave = async () => {
     const limit = parseMoneyInput(value);
-    if (!limit || limit <= 0) return;
+    if (!value || (!allowZero && limit <= 0)) return;
     setSaving(true);
+    setSaveError(false);
     try {
       await onSave(limit);
+    } catch {
+      setSaveError(true);
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="flex items-center gap-2">
+    <div>
+    <div className="flex flex-wrap items-center gap-2">
       <input
         autoFocus
         value={value}
@@ -108,11 +118,11 @@ const LimitEditor: React.FC<LimitEditorProps> = ({
         inputMode="numeric"
         placeholder="R$ 0,00"
         className="input num !w-40 !py-2"
-        aria-label="Valor do limite"
+        aria-label={label}
       />
       <button
         onClick={handleSave}
-        disabled={saving || !parseMoneyInput(value)}
+        disabled={saving || !value || (!allowZero && !parseMoneyInput(value))}
         className="btn btn-primary !px-3 !py-2 text-xs"
       >
         Salvar
@@ -136,14 +146,16 @@ const LimitEditor: React.FC<LimitEditorProps> = ({
         <X className="w-4 h-4" />
       </button>
     </div>
+    {saveError && <p role="alert" className="mt-2 text-sm text-rose-700">Não foi possível salvar. Tente novamente.</p>}
+    </div>
   );
 };
 
 export const BudgetsPage: React.FC = () => {
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(currentMonthKey());
-  const [editingTotal, setEditingTotal] = useState(false);
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [editingIncome, setEditingIncome] = useState(false);
 
   const budgetQuery = useQuery({
     queryKey: queryKeys.budgets.overview(month),
@@ -162,24 +174,12 @@ export const BudgetsPage: React.FC = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.budgets.all });
 
   const resetEditing = () => {
-    setEditingTotal(false);
     setEditingCategoryId(null);
-  };
-
-  const handleSaveTotal = async (limit: number) => {
-    await budgetService.upsert(month, null, limit);
-    resetEditing();
-    await invalidateBudget();
+    setEditingIncome(false);
   };
 
   const handleSaveCategory = async (categoryId: string, limit: number) => {
     await budgetService.upsert(month, categoryId, limit);
-    resetEditing();
-    await invalidateBudget();
-  };
-
-  const handleRemoveTotal = async () => {
-    await budgetService.remove(month, null);
     resetEditing();
     await invalidateBudget();
   };
@@ -190,10 +190,10 @@ export const BudgetsPage: React.FC = () => {
     await invalidateBudget();
   };
 
-  const totalLimit = overview?.totalLimit ?? null;
   const totalSpent = overview?.totalSpent ?? 0;
-  const totalPct = totalLimit ? Math.round((totalSpent / totalLimit) * 100) : null;
-  const available = totalLimit != null ? totalLimit - totalSpent : null;
+  const incomePlan = overview?.incomePlan ?? null;
+  const incomeReceived = overview?.incomeReceived ?? 0;
+  const incomeProjection = overview?.incomeProjection ?? 0;
 
   const categoryTotals = useMemo(
     () => budgetTotals(overview?.items ?? [], totalSpent),
@@ -244,7 +244,7 @@ export const BudgetsPage: React.FC = () => {
     <div className="mx-auto max-w-[1280px] space-y-6 px-4 pb-8 pt-8 md:px-[50px] md:pt-12">
       <PageHeading
         title="Orçamento"
-        subtitle="Defina limites por categoria e acompanhe seu progresso."
+        subtitle="Planeje receitas e despesas e acompanhe seu progresso."
         actions={
           <MonthSelector
             label={monthLabel(month)}
@@ -262,120 +262,84 @@ export const BudgetsPage: React.FC = () => {
         }
       />
 
-      {/* Total budget */}
-      <div className="card p-5 md:p-6">
-        <SectionTitle
-          title="Orçamento do mês"
-          subtitle="Seu limite geral de gastos"
-          action={
-            !editingTotal ? (
-              <button
-                onClick={() => setEditingTotal(true)}
-                className="btn btn-outline !px-3 !py-1.5 text-xs"
-              >
-                {totalLimit != null ? (
-                  <>
-                    <Pencil className="w-3.5 h-3.5" />
-                    Ajustar
-                  </>
-                ) : (
-                  <>
-                    <Plus className="w-3.5 h-3.5" />
-                    Definir limite
-                  </>
-                )}
-              </button>
-            ) : null
-          }
-        />
-
-        {editingTotal ? (
-          <div className="mt-5">
+      <section className="card p-5" aria-labelledby="income-heading">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 id="income-heading" className="font-display text-lg text-navy-900">Receitas do mês</h2>
+            <p className="mt-0.5 text-xs text-navy-500">Informe quanto espera receber neste mês.</p>
+          </div>
+          {!editingIncome && (
+            <button
+              className="btn btn-outline !px-3 !py-1.5 text-xs"
+              disabled={budgetQuery.isPlaceholderData}
+              onClick={() => { resetEditing(); setEditingIncome(true); }}
+            >
+              {incomePlan == null ? <Plus className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
+              {incomePlan == null ? 'Informar valor' : 'Ajustar valor'}
+            </button>
+          )}
+        </div>
+        {editingIncome && (
+          <div className="mt-4">
             <LimitEditor
-              initial={totalLimit}
-              onSave={handleSaveTotal}
-              onRemove={totalLimit != null ? handleRemoveTotal : undefined}
+              initial={incomePlan}
+              label="Valor previsto de receitas"
+              allowZero
               onCancel={resetEditing}
+              onSave={async (amount) => {
+                await budgetService.upsertIncomePlan(month, amount);
+                resetEditing();
+                await invalidateBudget();
+              }}
             />
           </div>
-        ) : totalLimit == null ? (
-          <p className="text-sm text-navy-500 mt-4">
-            Você ainda não definiu um orçamento para este mês.
-          </p>
-        ) : null}
-
-        <div className="grid grid-cols-3 gap-4 mt-6">
+        )}
+        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
-            <div className="stat-label">Gasto real no mês</div>
-            <div className="num text-xl md:text-2xl text-navy-900 mt-1.5">
-              {brl(totalSpent)}
-            </div>
+            <div className="stat-label">Valor informado</div>
+            <div className="num text-lg text-navy-900 mt-1">{incomePlan == null ? 'Não informado' : brl(incomePlan)}</div>
           </div>
           <div>
-            <div className="stat-label">Limite geral</div>
-            <div className="num text-xl md:text-2xl text-navy-900 mt-1.5">
-              {totalLimit != null ? brl(totalLimit) : '—'}
-            </div>
+            <div className="stat-label">Recebido no mês</div>
+            <div className="num text-lg text-navy-900 mt-1">{brl(incomeReceived)}</div>
           </div>
           <div>
-            <div className="stat-label">Disponível</div>
-            <div
-              className={`num text-xl md:text-2xl mt-1.5 ${
-                available == null
-                  ? 'text-navy-900'
-                  : available < 0
-                    ? 'text-rose-700'
-                    : 'text-emerald-700'
-              }`}
-            >
-              {available != null ? brl(available) : '—'}
-            </div>
+            <div className="stat-label">Projeção de receitas do mês</div>
+            <div className="num text-lg text-navy-900 mt-1">{brl(incomeProjection)}</div>
           </div>
         </div>
-
-        <div className="mt-5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs text-navy-500">Progresso</span>
-            <span className="num text-xs text-navy-700">
-              {totalPct != null ? `${totalPct}%` : 'sem limite definido'}
-            </span>
-          </div>
-          <BudgetProgressBar pct={totalPct} />
-        </div>
-      </div>
+        <p className="mt-4 text-xs text-navy-500">
+          A projeção considera o maior valor entre o informado e o recebido. Apenas receitas pagas, sem estornos, são consideradas recebidas.
+        </p>
+      </section>
 
       {/* Per-category limits */}
       <div className="card">
         <div className="px-5 py-4 border-b border-bone-divider">
-          <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="font-display text-lg text-navy-900">
+            Limites por categoria
+          </div>
+          <div className="text-xs text-navy-500 mt-0.5">
+            Gastos por categoria neste mês
+          </div>
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
-              <div className="font-display text-lg text-navy-900">
-                Limites por categoria
-              </div>
-              <div className="text-xs text-navy-500 mt-0.5">
-                Gastos por categoria neste mês
-              </div>
+              <div className="stat-label">Total orçado</div>
+              <div className="num text-lg text-navy-900 mt-1">{brl(categoryTotals.goals)}</div>
             </div>
-            <div className="text-right shrink-0">
-              <div className="stat-label">Total das metas</div>
-              <div className="num text-sm text-navy-900 mt-0.5">
-                {brl(categoryTotals.goals)}
-              </div>
-              <div className="text-xs text-navy-500 mt-0.5">
-                {sortedItems.filter((i) => i.limit != null).length} definidas
-              </div>
+            <div>
+              <div className="stat-label">Gasto real no mês</div>
+              <div className="num text-lg text-navy-900 mt-1">{brl(totalSpent)}</div>
+            </div>
+            <div>
+              <div className="stat-label">Projeção de despesas do mês</div>
+              <div className="num text-lg text-navy-900 mt-1">{brl(categoryTotals.adjusted)}</div>
             </div>
           </div>
-          <div className="mt-4 border-t border-bone-divider pt-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-              <span className="text-sm text-navy-900">Previsão ajustada por categoria</span>
-              <span className="num text-sm text-navy-900">{brl(categoryTotals.adjusted)}</span>
-            </div>
-            <p className="mt-1 text-xs text-navy-500">
-              Soma das metas, substituindo-as pelo gasto quando ultrapassadas, e incluindo gastos sem meta.
-              Não inclui gastos futuros ainda não registrados.
-            </p>
-          </div>
+          <p className="mt-4 text-xs text-navy-500">
+            A projeção soma as metas, substituindo-as pelo gasto quando ultrapassadas, e inclui gastos sem meta.
+            Não inclui gastos futuros ainda não registrados.
+          </p>
         </div>
 
         {sortedItems.length > 0 ? (

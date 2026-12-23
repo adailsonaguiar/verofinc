@@ -19,6 +19,10 @@ export const budgetService = {
     });
   },
 
+  async upsertIncomePlan(month: string, amount: number): Promise<void> {
+    await api.put('/budgets/income-plan', { month, amount });
+  },
+
   async remove(month: string, categoryId?: string | null): Promise<void> {
     const params = new URLSearchParams({ month });
     if (categoryId) params.set('categoryId', categoryId);

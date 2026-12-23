@@ -7,6 +7,8 @@ import { AlertCircle, ArrowRight, Plus } from 'lucide-react';
 import { budgetService } from '../services/budgetService';
 import { transactionService } from '../services/transactionService';
 import { scheduledPaymentService } from '../services/scheduledPaymentService';
+import { accountService } from '../services/accountService';
+import { invoiceService } from '../services/invoiceService';
 import { ScheduledPaymentStatus } from '../types';
 import { queryKeys } from '../lib/queryKeys';
 import { DashboardScheduledPayments } from '../components/DashboardScheduledPayments';
@@ -16,6 +18,7 @@ import { MonthSelector } from '../components/MonthSelector';
 import { Button } from '../components/Button';
 import { formatCurrency, isInvestmentTransaction } from '../utils/transactions';
 import { monthlySnapshot } from '../utils/monthlySnapshot';
+import { checkingBalance, dashboardBudgetSummary, invoiceTotal } from '../utils/dashboardSummary';
 
 export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -48,6 +51,27 @@ export const DashboardPage: React.FC = () => {
       });
     },
   });
+  const accountsQuery = useQuery({
+    queryKey: queryKeys.accounts.all,
+    queryFn: () => accountService.getAll(),
+  });
+  const invoicesQuery = useQuery({
+    queryKey: [...queryKeys.invoices.all, 'dashboard', monthKey],
+    queryFn: async () => {
+      const accounts = await accountService.getAll();
+      const cards = accounts.filter((account) => account.type === 'credit_card');
+      const lists = await Promise.all(cards.map((card) => invoiceService.listByAccount(card._id)));
+      const invoices = lists.flat().filter((invoice) => invoice.dueDate.slice(0, 7) === monthKey);
+      const totals = await Promise.all(invoices.map(async (invoice) => {
+        if ((invoice.status !== 'open' && invoice.status !== 'overdue') || invoice.paidAmount !== 0) {
+          return invoice.totalAmount;
+        }
+        const detail = await invoiceService.getById(invoice._id);
+        return invoiceTotal(invoice, detail.transactions ?? []);
+      }));
+      return totals.reduce((sum, total) => sum + total, 0);
+    },
+  });
   const historyStart = new Date(year, month - 6, 1);
   const historyStartDate = `${historyStart.getFullYear()}-${String(historyStart.getMonth() + 1).padStart(2, '0')}-01`;
   const historyEndDate = `${year}-${String(month).padStart(2, '0')}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}T23:59:59.999Z`;
@@ -76,16 +100,8 @@ export const DashboardPage: React.FC = () => {
     : null;
   const loading = budgetQuery.isPending || transactionsQuery.isPending || scheduledQuery.isPending;
   const error = budgetQuery.isError || transactionsQuery.isError || scheduledQuery.isError;
-  const statusCopy = snapshot?.status === 'over'
-    ? 'Orçamento ultrapassado'
-    : snapshot?.status === 'atRisk'
-      ? 'Agendamentos ultrapassam o orçamento'
-      : snapshot?.status === 'within'
-        ? 'Dentro do orçamento'
-        : 'Orçamento não definido';
-  const statusTone = snapshot?.status === 'over' || snapshot?.status === 'atRisk'
-    ? 'text-rose-700'
-    : snapshot?.status === 'within' ? 'text-emerald-400' : 'text-navy-700';
+  const summary = budget ? dashboardBudgetSummary(budget) : null;
+  const balance = accountsQuery.data ? checkingBalance(accountsQuery.data) : null;
   const budgetedCategories = (budget?.items ?? [])
     .filter((item) => item.limit != null)
     .sort((a, b) => (b.spent / (b.limit || 1)) - (a.spent / (a.limit || 1)))
@@ -132,31 +148,31 @@ export const DashboardPage: React.FC = () => {
       ) : (
         <>
           <section aria-label="Resumo financeiro do mês" className="card overflow-hidden">
-            <div className="grid gap-px bg-bone-divider sm:grid-cols-2 lg:grid-cols-5">
-              <div className="bg-[#121214] p-5 md:p-7">
-                <p className="text-sm text-navy-500">Orçamento do mês</p>
-                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{snapshot.limit != null ? formatCurrency(snapshot.limit) : '—'}</p>
-                <p className="mt-2 text-xs text-navy-500">{snapshot.limit != null ? 'Limite geral definido para o mês' : 'Orçamento do mês não definido'}</p>
+            <div className="grid gap-px bg-bone-divider sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                { label: 'Projeção de despesas', value: formatCurrency(summary!.expenses), description: 'Metas ajustadas aos gastos registrados' },
+                { label: 'Diferença do orçado', value: formatCurrency(summary!.expenseDifference), description: 'Projeção de despesas menos metas' },
+                { label: 'Projeção de receitas', value: summary!.incomeProjection == null ? '—' : formatCurrency(summary!.incomeProjection), description: summary!.incomeProjection == null ? 'Dados de receitas indisponíveis' : 'Maior valor entre informado e recebido' },
+                { label: 'Diferença do informado', value: summary!.incomeDifference == null ? '—' : formatCurrency(summary!.incomeDifference), description: summary!.incomeProjection == null ? 'Dados de receitas indisponíveis' : summary!.incomeDifference == null ? 'Receita prevista não informada' : 'Projeção de receitas menos valor informado' },
+                { label: 'Saldo projetado', value: summary!.projectedBalance == null ? '—' : formatCurrency(summary!.projectedBalance), description: 'Receitas projetadas menos despesas projetadas' },
+              ].map((item) => (
+                <div key={item.label} className="bg-[#121214] p-5 md:p-6">
+                  <p className="text-sm text-navy-500">{item.label}</p>
+                  <p className="num mt-3 text-xl font-semibold text-navy-900 md:text-2xl">{item.value}</p>
+                  <p className="mt-2 text-xs text-navy-500">{item.description}</p>
+                </div>
+              ))}
+              <div className="bg-[#121214] p-5 md:p-6">
+                <p className="text-sm text-navy-500">Saldo das contas</p>
+                <p className="num mt-3 text-xl font-semibold text-navy-900 md:text-2xl">{accountsQuery.isPending ? 'Carregando…' : balance == null ? '—' : formatCurrency(balance)}</p>
+                <p className="mt-2 text-xs text-navy-500">{accountsQuery.isError ? 'Não foi possível carregar as contas.' : 'Saldo atual das contas ativas, sem cartões'}</p>
+                {accountsQuery.isError && <button className="mt-2 text-xs text-gold-400 underline" onClick={() => accountsQuery.refetch()}>Tentar novamente</button>}
               </div>
-              <div className="bg-[#121214] p-5 md:p-7">
-                <p className="text-sm text-navy-500">Já recebi</p>
-                <p className="num mt-3 text-2xl font-semibold text-emerald-400 md:text-3xl">{formatCurrency(snapshot.received)}</p>
-                <p className="mt-2 text-xs text-navy-500">Receitas marcadas como recebidas</p>
-              </div>
-              <div className="bg-[#121214] p-5 md:p-7">
-                <p className="text-sm text-navy-500">Já gastei</p>
-                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{formatCurrency(snapshot.spent)}</p>
-                <p className="mt-2 text-xs text-navy-500">Despesas registradas, sem repetir faturas pagas</p>
-              </div>
-              <div className="bg-[#121214] p-5 md:p-7">
-                <p className="text-sm text-navy-500">Agendado</p>
-                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{formatCurrency(snapshot.pending)}</p>
-                <p className="mt-2 text-xs text-navy-500">Despesas agendadas pendentes</p>
-              </div>
-              <div className="bg-[#121214] p-5 md:p-7">
-                <p className="text-sm text-navy-500">Total previsto de gastos</p>
-                <p className="num mt-3 text-2xl font-semibold text-navy-900 md:text-3xl">{formatCurrency(snapshot.forecast)}</p>
-                <p className="mt-2 text-xs text-navy-500">Despesas registradas + agendadas</p>
+              <div className="bg-[#121214] p-5 md:p-6">
+                <p className="text-sm text-navy-500">Faturas do mês</p>
+                <p className="num mt-3 text-xl font-semibold text-navy-900 md:text-2xl">{invoicesQuery.isPending ? 'Carregando…' : invoicesQuery.isError ? '—' : formatCurrency(invoicesQuery.data ?? 0)}</p>
+                <p className="mt-2 text-xs text-navy-500">{invoicesQuery.isError ? 'Não foi possível carregar as faturas.' : 'Valor total das faturas com vencimento no mês'}</p>
+                {invoicesQuery.isError && <button className="mt-2 text-xs text-gold-400 underline" onClick={() => invoicesQuery.refetch()}>Tentar novamente</button>}
               </div>
             </div>
           </section>
@@ -165,30 +181,19 @@ export const DashboardPage: React.FC = () => {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 id="budget-heading" className="font-display text-xl text-navy-900">Como está meu orçamento?</h2>
-                <p className={`mt-2 text-base font-semibold ${statusTone}`}>{statusCopy}</p>
-              </div>
-              <Link to="/budgets" className="btn btn-outline">{snapshot.limit == null ? 'Definir orçamento' : 'Ver orçamento'} <ArrowRight className="h-4 w-4" /></Link>
-            </div>
-            {snapshot.limit == null ? (
-              <p className="mt-5 text-sm text-navy-500">Defina um limite mensal para comparar seus gastos registrados e agendados.</p>
-            ) : (
-              <div className="mt-6">
-                <p className="text-sm text-navy-700">
-                  {snapshot.status === 'over'
-                    ? `O gasto registrado já passou ${formatCurrency(snapshot.spent - snapshot.limit)} do limite. Com agendamentos, o excesso previsto é ${formatCurrency(-snapshot.remaining!)}.`
-                    : snapshot.status === 'atRisk'
-                      ? `Ainda dentro do limite pelo que foi registrado, mas os agendamentos deixam a previsão ${formatCurrency(-snapshot.remaining!)} acima.`
-                      : `Mesmo com os agendamentos, ainda restam ${formatCurrency(snapshot.remaining!)} do limite.`}
+                <p className={`mt-2 text-base font-semibold ${budgetedCategories.length === 0 ? 'text-navy-700' : summary!.expenseDifference > 0 ? 'text-rose-700' : 'text-emerald-400'}`}>
+                  {budgetedCategories.length === 0 ? 'Nenhuma meta definida' : summary!.expenseDifference > 0 ? 'Projeção acima das metas' : 'Projeção dentro das metas'}
                 </p>
-                <div className="mt-5 flex flex-wrap justify-between gap-2 text-xs text-navy-500">
-                  <span>Registrado: <strong className="num text-navy-900">{formatCurrency(snapshot.spent)}</strong></span>
-                  <span>Agendado: <strong className="num text-navy-900">{formatCurrency(snapshot.pending)}</strong></span>
-                  <span>Limite: <strong className="num text-navy-900">{formatCurrency(snapshot.limit)}</strong></span>
-                </div>
-                <BudgetProgressBar pct={snapshot.limit > 0 ? Math.round(snapshot.forecast / snapshot.limit * 100) : null} className="mt-3" />
-                <p className="mt-2 text-xs text-navy-500">{snapshot.limit > 0 ? `${Math.round(snapshot.forecast / snapshot.limit * 100)}% do limite comprometido` : 'Limite sem valor'}</p>
               </div>
-            )}
+              <Link to="/budgets" className="btn btn-outline">Ver orçamento <ArrowRight className="h-4 w-4" /></Link>
+            </div>
+            <div className="mt-5 flex flex-wrap justify-between gap-2 text-xs text-navy-500">
+              <span>Metas por categoria: <strong className="num text-navy-900">{formatCurrency(summary!.goals)}</strong></span>
+              <span>Gasto registrado: <strong className="num text-navy-900">{formatCurrency(snapshot.spent)}</strong></span>
+              <span>Projeção: <strong className="num text-navy-900">{formatCurrency(summary!.expenses)}</strong></span>
+            </div>
+            <BudgetProgressBar pct={summary!.goals > 0 ? Math.round(summary!.expenses / summary!.goals * 100) : null} className="mt-3" />
+            <p className="mt-2 text-xs text-navy-500">A projeção inclui gastos sem meta e não inclui agendamentos futuros ainda não registrados.</p>
           </section>
 
           {budgetedCategories.length > 0 && (
@@ -205,7 +210,7 @@ export const DashboardPage: React.FC = () => {
                   </li>
                 ))}
               </ul>
-              <p className="mt-4 text-xs text-navy-500">Por categoria: apenas despesas registradas. Agendamentos entram na previsão geral acima.</p>
+              <p className="mt-4 text-xs text-navy-500">Por categoria: apenas despesas registradas; agendamentos futuros não estão incluídos.</p>
             </section>
           )}
 

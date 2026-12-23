@@ -5,6 +5,7 @@ import { monthlySnapshot } from './monthlySnapshot.ts';
 
 const budget = (totalSpent: number, totalLimit: number | null): BudgetOverview => ({
   month: '2026-11', totalSpent, totalLimit, items: [],
+  incomePlan: null, incomeReceived: 0, incomeProjection: 0,
 });
 const transaction = (amount: number, type: Transaction['type'], status: Transaction['status']): Transaction =>
   ({ amount, type, status } as Transaction);

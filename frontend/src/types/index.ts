@@ -163,6 +163,9 @@ export interface BudgetOverview {
   month: string;
   totalLimit: number | null;
   totalSpent: number;
+  incomePlan: number | null;
+  incomeReceived: number;
+  incomeProjection: number;
   items: BudgetCategoryItem[];
 }
 
