@@ -18,7 +18,7 @@ import { MonthSelector } from '../components/MonthSelector';
 import { Button } from '../components/Button';
 import { formatCurrency, isInvestmentTransaction } from '../utils/transactions';
 import { monthlySnapshot } from '../utils/monthlySnapshot';
-import { checkingBalance, dashboardBudgetSummary, invoiceTotal } from '../utils/dashboardSummary';
+import { checkingBalance, dashboardBudgetSummary, invoicesForClosingMonth, invoiceTotal } from '../utils/dashboardSummary';
 
 export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -61,7 +61,7 @@ export const DashboardPage: React.FC = () => {
       const accounts = await accountService.getAll();
       const cards = accounts.filter((account) => account.type === 'credit_card');
       const lists = await Promise.all(cards.map((card) => invoiceService.listByAccount(card._id)));
-      const invoices = lists.flat().filter((invoice) => invoice.dueDate.slice(0, 7) === monthKey);
+      const invoices = invoicesForClosingMonth(lists.flat(), monthKey);
       const totals = await Promise.all(invoices.map(async (invoice) => {
         if ((invoice.status !== 'open' && invoice.status !== 'overdue') || invoice.paidAmount !== 0) {
           return invoice.totalAmount;
@@ -171,7 +171,7 @@ export const DashboardPage: React.FC = () => {
               <div className="bg-[#121214] p-5 md:p-6">
                 <p className="text-sm text-navy-500">Faturas do mês</p>
                 <p className="num mt-3 text-xl font-semibold text-navy-900 md:text-2xl">{invoicesQuery.isPending ? 'Carregando…' : invoicesQuery.isError ? '—' : formatCurrency(invoicesQuery.data ?? 0)}</p>
-                <p className="mt-2 text-xs text-navy-500">{invoicesQuery.isError ? 'Não foi possível carregar as faturas.' : 'Valor total das faturas com vencimento no mês'}</p>
+                <p className="mt-2 text-xs text-navy-500">{invoicesQuery.isError ? 'Não foi possível carregar as faturas.' : 'Valor total das faturas por mês de fechamento'}</p>
                 {invoicesQuery.isError && <button className="mt-2 text-xs text-gold-400 underline" onClick={() => invoicesQuery.refetch()}>Tentar novamente</button>}
               </div>
             </div>

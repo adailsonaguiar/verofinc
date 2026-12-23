@@ -28,3 +28,7 @@ export function invoiceTotal(invoice: Invoice, transactions: Transaction[]): num
     .reduce((sum, transaction) => sum + transaction.amount, 0);
   return getInvoiceSummary(invoice, expenses, 0, true).total;
 }
+
+export function invoicesForClosingMonth(invoices: Invoice[], month: string): Invoice[] {
+  return invoices.filter((invoice) => invoice.referenceMonth === month);
+}

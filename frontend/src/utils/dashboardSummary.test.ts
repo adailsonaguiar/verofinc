@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Account, BudgetOverview, Invoice, Transaction } from '../types';
-import { checkingBalance, dashboardBudgetSummary, invoiceTotal } from './dashboardSummary.ts';
+import { checkingBalance, dashboardBudgetSummary, invoicesForClosingMonth, invoiceTotal } from './dashboardSummary.ts';
 
 test('compara projeções e metas sem limitar o gasto', () => {
   const budget = {
@@ -29,4 +29,14 @@ test('fatura aberta usa compras e fatura paga preserva valor total mesmo após p
   const invoice = { status: 'open', totalAmount: 10000, paidAmount: 0 } as Invoice;
   assert.equal(invoiceTotal(invoice, transactions), 12000);
   assert.equal(invoiceTotal({ ...invoice, status: 'paid', paidAmount: 10000 } as Invoice, transactions), 10000);
+});
+
+test('seleciona faturas pelo mês de fechamento mesmo com vencimento no mês seguinte', () => {
+  const december = { referenceMonth: '2026-12', dueDate: '2027-01-07T00:00:00Z', status: 'open', totalAmount: 10000, paidAmount: 0 } as Invoice;
+  const january = { referenceMonth: '2027-01', dueDate: '2027-01-31T00:00:00Z', status: 'paid', totalAmount: 3000, paidAmount: 3000 } as Invoice;
+  const otherCard = { referenceMonth: '2026-12', dueDate: '2026-12-20T00:00:00Z', status: 'paid', totalAmount: 5000, paidAmount: 5000 } as Invoice;
+  const invoices = invoicesForClosingMonth([december, january, otherCard], '2026-12');
+  assert.deepEqual(invoices, [december, otherCard]);
+  assert.equal(invoices.reduce((sum, invoice) => sum + invoiceTotal(invoice, invoice === december ? [{ type: 'expense', amount: 10000 } as Transaction] : []), 0), 15000);
+  assert.deepEqual(invoicesForClosingMonth([december, january], '2027-02'), []);
 });
