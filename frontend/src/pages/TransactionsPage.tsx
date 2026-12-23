@@ -43,24 +43,43 @@ import { CsvImportModal } from '../components/CsvImportModal';
 type TabKey = 'todas' | 'entradas' | 'saidas';
 
 export const TransactionsPage: React.FC = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
 
-  const [typeTab, setTypeTab] = useState<TabKey>('todas');
-  const [query, setQuery] = useState(searchParams.get('q') ?? '');
-  const [filterCategory, setFilterCategory] = useState('all');
-  const [filterStatus, setFilterStatus] = useState('all');
-  const [financialView, setFinancialView] =
-    useState<FinancialView>('consumption');
-  const [selectedAccount, setSelectedAccount] = useState<string>('all');
-  const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
-  const [currentMonth, setCurrentMonth] = useState(new Date().getMonth() + 1);
+  const tabParam = searchParams.get('type');
+  const typeTab: TabKey =
+    tabParam === 'entradas' || tabParam === 'saidas' ? tabParam : 'todas';
+  const query = searchParams.get('q') ?? '';
+  const filterCategory = searchParams.get('category') || 'all';
+  const statusParam = searchParams.get('status');
+  const filterStatus = statusParam === 'paid' || statusParam === 'unpaid' ? statusParam : 'all';
+  const viewParam = searchParams.get('view');
+  const financialView: FinancialView =
+    viewParam === 'cashFlow' || viewParam === 'all' ? viewParam : 'consumption';
+  const selectedAccount = searchParams.get('account') || 'all';
+  const now = new Date();
+  const yearParam = searchParams.get('year');
+  const monthParam = searchParams.get('month');
+  const currentYear = yearParam && /^\d{4}$/.test(yearParam) && Number(yearParam) > 0
+    ? Number(yearParam) : now.getFullYear();
+  const currentMonth = monthParam && /^(0?[1-9]|1[0-2])$/.test(monthParam)
+    ? Number(monthParam) : now.getMonth() + 1;
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] =
     useState<Transaction | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
+  const updateFilters = (updates: Record<string, string>, replace = false) => {
+    const next = new URLSearchParams(searchParams);
+    Object.entries(updates).forEach(([key, value]) => {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    });
+    setSearchParams(next, { replace });
+  };
+
+  const newTransaction = searchParams.get('new');
   const accountsQuery = useQuery({
     queryKey: queryKeys.accounts.all,
     queryFn: () => accountService.getAll(),
@@ -114,8 +133,8 @@ export const TransactionsPage: React.FC = () => {
   );
 
   useEffect(() => {
-    if (searchParams.get('new') === '1') setIsModalOpen(true);
-  }, [searchParams]);
+    if (newTransaction === '1') setIsModalOpen(true);
+  }, [newTransaction]);
 
   const invalidateTransactionData = async (): Promise<void> => {
     await Promise.all([
@@ -167,8 +186,7 @@ export const TransactionsPage: React.FC = () => {
     );
     if (index < availableMonths.length - 1) {
       const prevMonth = availableMonths[index + 1];
-      setCurrentYear(prevMonth.year);
-      setCurrentMonth(prevMonth.month);
+      updateFilters({ year: String(prevMonth.year), month: String(prevMonth.month) });
     }
   };
 
@@ -178,8 +196,7 @@ export const TransactionsPage: React.FC = () => {
     );
     if (index > 0) {
       const nextMonth = availableMonths[index - 1];
-      setCurrentYear(nextMonth.year);
-      setCurrentMonth(nextMonth.month);
+      updateFilters({ year: String(nextMonth.year), month: String(nextMonth.month) });
     }
   };
 
@@ -303,7 +320,7 @@ export const TransactionsPage: React.FC = () => {
               id="financial-view"
               value={financialView}
               onChange={(e) =>
-                setFinancialView(e.target.value as FinancialView)
+                updateFilters({ view: e.target.value === 'consumption' ? '' : e.target.value })
               }
               className="input !py-2 text-sm"
             >
@@ -317,7 +334,7 @@ export const TransactionsPage: React.FC = () => {
             {TABS.map((tab) => (
               <button
                 key={tab}
-                onClick={() => setTypeTab(tab)}
+                onClick={() => updateFilters({ type: tab === 'todas' ? '' : tab })}
                 className={`px-3 py-1.5 rounded-md capitalize transition-colors ${
                   typeTab === tab
                     ? 'bg-gold-400 text-[#171916] shadow-sm font-semibold'
@@ -333,7 +350,7 @@ export const TransactionsPage: React.FC = () => {
             <Search className="w-4 h-4 text-navy-300 shrink-0" />
             <input
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => updateFilters({ q: e.target.value }, true)}
               className="bg-transparent outline-none text-sm flex-1 text-navy-900 placeholder:text-navy-300"
               placeholder="Buscar..."
             />
@@ -341,7 +358,7 @@ export const TransactionsPage: React.FC = () => {
 
           <select
             value={selectedAccount}
-            onChange={(e) => setSelectedAccount(e.target.value)}
+            onChange={(e) => updateFilters({ account: e.target.value === 'all' ? '' : e.target.value })}
             className="input !w-auto min-w-0 max-w-full !py-2 text-sm"
             aria-label="Filtrar por conta"
           >
@@ -356,7 +373,7 @@ export const TransactionsPage: React.FC = () => {
 
           <select
             value={filterCategory}
-            onChange={(e) => setFilterCategory(e.target.value)}
+            onChange={(e) => updateFilters({ category: e.target.value === 'all' ? '' : e.target.value })}
             className="input !w-auto min-w-0 max-w-full !py-2 text-sm"
             aria-label="Filtrar por categoria"
           >
@@ -370,7 +387,7 @@ export const TransactionsPage: React.FC = () => {
 
           <select
             value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value)}
+            onChange={(e) => updateFilters({ status: e.target.value === 'all' ? '' : e.target.value })}
             className="input !w-auto min-w-0 max-w-full !py-2 text-sm"
             aria-label="Filtrar por situação"
           >
