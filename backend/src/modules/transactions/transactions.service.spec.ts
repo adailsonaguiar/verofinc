@@ -804,7 +804,189 @@ describe('TransactionsService', () => {
       // Should have called update again to restore original
       expect(transactionRepo.update).toHaveBeenCalledTimes(2);
       const rollbackArgs = transactionRepo.update.mock.calls[1];
-      expect(rollbackArgs[1]).toEqual(originalTx);
+      expect(rollbackArgs[1]).toEqual(expect.objectContaining({
+        amount: originalTx.amount,
+        account: originalTx.account,
+        invoice: null,
+      }));
+    });
+  });
+
+  describe('update – invoice reassignment', () => {
+    const transactionId = '000000000000000000000001';
+    const checkingId = '000000000000000000000002';
+    const cardId = '000000000000000000000003';
+    const sourceId = '000000000000000000000004';
+    const targetId = '000000000000000000000005';
+    const date = new Date('2026-05-01T12:00:00Z');
+    const purchase = {
+      description: 'Compra',
+      amount: 10000,
+      date,
+      type: TransactionType.EXPENSE,
+      status: TransactionStatus.PAID,
+      account: new Types.ObjectId(checkingId),
+      category: new Types.ObjectId('000000000000000000000006'),
+      isPayment: false,
+      isReversal: false,
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(date);
+      transactionRepo.findById.mockResolvedValue({ ...purchase });
+      transactionRepo.update.mockImplementation(async (_id, data) => data);
+      accountRepo.findById.mockResolvedValue({
+        _id: new Types.ObjectId(cardId),
+        type: AccountType.CREDIT_CARD,
+      });
+      invoicesService.getOrCreateInvoice.mockResolvedValue({
+        _id: new Types.ObjectId(targetId),
+        status: 'open',
+        paidAmount: 0,
+      });
+    });
+
+    afterEach(() => vi.useRealTimers());
+
+    it('links a checking expense to the card invoice and transfers its balance effect', async () => {
+      const updated = await service.update(transactionId, { account: cardId });
+
+      expect(updated.invoice?.toString()).toBe(targetId);
+      expect(invoicesService.getOrCreateInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({ type: AccountType.CREDIT_CARD }), date
+      );
+      expect(invoicesService.incrementTotal).toHaveBeenCalledWith(targetId, 10000);
+      expect(invoicesService.decrementTotal).not.toHaveBeenCalled();
+      expect(accountService.updateAccountBalance.mock.calls).toEqual([
+        [cardId, -10000], [checkingId, 10000],
+      ]);
+    });
+
+    it('moves the original and final amounts between invoices when changing cards', async () => {
+      transactionRepo.findById.mockResolvedValue({
+        ...purchase, invoice: new Types.ObjectId(sourceId),
+      });
+
+      await service.update(transactionId, { account: cardId, amount: 125.50 });
+
+      expect(invoicesService.decrementTotal).toHaveBeenCalledWith(sourceId, 10000);
+      expect(invoicesService.incrementTotal).toHaveBeenCalledWith(targetId, 12550);
+    });
+
+    it('unlinks an expense moved back to checking', async () => {
+      transactionRepo.findById.mockResolvedValue({
+        ...purchase, account: new Types.ObjectId(cardId),
+        invoice: new Types.ObjectId(sourceId),
+      });
+      accountRepo.findById.mockResolvedValue({ type: AccountType.CHECKING });
+
+      const updated = await service.update(transactionId, { account: checkingId });
+
+      expect(updated.invoice).toBeNull();
+      expect(invoicesService.decrementTotal).toHaveBeenCalledWith(sourceId, 10000);
+      expect(invoicesService.incrementTotal).not.toHaveBeenCalled();
+      expect(invoicesService.getOrCreateInvoice).not.toHaveBeenCalled();
+    });
+
+    it('reassigns a purchase when its date moves to another cycle', async () => {
+      transactionRepo.findById.mockResolvedValue({
+        ...purchase, account: new Types.ObjectId(cardId),
+        invoice: new Types.ObjectId(sourceId),
+      });
+
+      await service.update(transactionId, { date: '2026-06-15' });
+
+      expect(invoicesService.getOrCreateInvoice).toHaveBeenCalledWith(
+        expect.anything(), new Date(2026, 5, 15, date.getHours())
+      );
+      expect(invoicesService.decrementTotal).toHaveBeenCalledWith(sourceId, 10000);
+      expect(invoicesService.incrementTotal).toHaveBeenCalledWith(targetId, 10000);
+      expect(accountService.updateAccountBalance).not.toHaveBeenCalled();
+    });
+
+    it('does not adjust totals when a date changes within the same invoice', async () => {
+      transactionRepo.findById.mockResolvedValue({
+        ...purchase, account: new Types.ObjectId(cardId),
+        invoice: new Types.ObjectId(targetId),
+      });
+
+      await service.update(transactionId, { date: '2026-05-02' });
+
+      expect(invoicesService.incrementTotal).not.toHaveBeenCalled();
+      expect(invoicesService.decrementTotal).not.toHaveBeenCalled();
+    });
+
+    it.each(['closed', 'paid', 'partially_paid'])(
+      'rejects moving a purchase out of a %s invoice', async (status) => {
+        transactionRepo.findById.mockResolvedValue({
+          ...purchase, invoice: new Types.ObjectId(sourceId),
+        });
+        invoicesService.findById.mockResolvedValue({ status, paidAmount: 0 });
+
+        await expect(service.update(transactionId, { account: cardId }))
+          .rejects.toThrow(BadRequestException);
+
+        expect(transactionRepo.update).not.toHaveBeenCalled();
+        expect(invoicesService.incrementTotal).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      { status: 'closed', paidAmount: 0 },
+      { status: 'paid', paidAmount: 10000 },
+      { status: 'partially_paid', paidAmount: 100 },
+      { status: 'open', paidAmount: 100 },
+    ])('rejects a protected target invoice: %j', async (state) => {
+      invoicesService.getOrCreateInvoice.mockResolvedValue({
+        _id: new Types.ObjectId(targetId), ...state,
+      });
+
+      await expect(service.update(transactionId, { account: cardId }))
+        .rejects.toThrow(BadRequestException);
+
+      expect(transactionRepo.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['isPayment', 'isReversal'])('does not invoice a %s transaction', async (flag) => {
+      transactionRepo.findById.mockResolvedValue({ ...purchase, [flag]: true });
+
+      const updated = await service.update(transactionId, { account: cardId });
+
+      expect(updated.invoice).toBeNull();
+      expect(invoicesService.getOrCreateInvoice).not.toHaveBeenCalled();
+      expect(invoicesService.incrementTotal).not.toHaveBeenCalled();
+    });
+
+    it('restores invoice totals and the original link when a total update fails', async () => {
+      transactionRepo.findById.mockResolvedValue({
+        ...purchase, invoice: new Types.ObjectId(sourceId),
+      });
+      invoicesService.incrementTotal.mockRejectedValueOnce(new Error('invoice failure'));
+
+      await expect(service.update(transactionId, { account: cardId }))
+        .rejects.toThrow('invoice failure');
+
+      expect(invoicesService.incrementTotal).toHaveBeenLastCalledWith(sourceId, 10000);
+      expect(transactionRepo.update).toHaveBeenLastCalledWith(transactionId,
+        expect.objectContaining({ account: purchase.account, invoice: new Types.ObjectId(sourceId) }));
+      expect(accountService.updateAccountBalance).not.toHaveBeenCalled();
+    });
+
+    it('restores both balance effects, totals and the absent link on balance failure', async () => {
+      accountService.updateAccountBalance
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('balance failure'));
+
+      await expect(service.update(transactionId, { account: cardId }))
+        .rejects.toThrow('balance failure');
+
+      expect(accountService.updateAccountBalance.mock.calls).toEqual([
+        [cardId, -10000], [checkingId, 10000], [cardId, 10000],
+      ]);
+      expect(invoicesService.decrementTotal).toHaveBeenCalledWith(targetId, 10000);
+      expect(transactionRepo.update).toHaveBeenLastCalledWith(transactionId,
+        expect.objectContaining({ account: purchase.account, invoice: null }));
     });
   });
 

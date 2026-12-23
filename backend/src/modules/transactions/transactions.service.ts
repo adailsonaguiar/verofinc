@@ -386,24 +386,26 @@ export class TransactionsService {
             ? -updateData.amount
             : updateData.amount;
 
-        if (newApplyValue < 0) {
+        const changes = [
+          { account: originalAccountId, amount: originalRevertValue },
+          { account: newAccountId, amount: newApplyValue },
+        ];
+        if (newApplyValue < 0) changes.reverse();
+        await this.accountService.updateAccountBalance(
+          changes[0].account,
+          changes[0].amount
+        );
+        try {
           await this.accountService.updateAccountBalance(
-            newAccountId,
-            newApplyValue
+            changes[1].account,
+            changes[1].amount
           );
+        } catch (error) {
           await this.accountService.updateAccountBalance(
-            originalAccountId,
-            originalRevertValue
+            changes[0].account,
+            -changes[0].amount
           );
-        } else {
-          await this.accountService.updateAccountBalance(
-            originalAccountId,
-            originalRevertValue
-          );
-          await this.accountService.updateAccountBalance(
-            newAccountId,
-            newApplyValue
-          );
+          throw error;
         }
       }
       return;
@@ -478,7 +480,14 @@ export class TransactionsService {
       }
     }
 
-    if (original.invoice && updateData.amount !== original.amount) {
+    const financialChange =
+      updateData.amount !== original.amount ||
+      updateData.account.toString() !== original.account.toString() ||
+      updateData.type !== original.type ||
+      new Date(updateData.date).toDateString() !==
+        new Date(original.date).toDateString();
+
+    if (original.invoice && financialChange) {
       const invoice = await this.invoicesService.findById(
         original.invoice.toString()
       );
@@ -492,32 +501,85 @@ export class TransactionsService {
       }
     }
 
-    const updated = await this.transactionRepository.update(id, updateData);
+    const shouldLinkInvoice =
+      account.type === AccountType.CREDIT_CARD &&
+      updateData.type === TransactionType.EXPENSE &&
+      !original.isPayment &&
+      !original.isReversal;
+    let targetInvoiceId = shouldLinkInvoice
+      ? original.invoice?.toString()
+      : undefined;
 
-    try {
-      await this.handleBalanceUpdatesOnTransactionUpdate(original, updateData);
-    } catch (err) {
-      await this.transactionRepository.update(id, original);
-      throw err;
+    if (shouldLinkInvoice && (financialChange || !original.invoice)) {
+      const targetInvoice = await this.invoicesService.getOrCreateInvoice(
+        account,
+        updateData.date
+      );
+      if (targetInvoice) {
+        if (
+          targetInvoice.paidAmount > 0 ||
+          targetInvoice.status === InvoiceStatus.PAID ||
+          targetInvoice.status === InvoiceStatus.CLOSED ||
+          targetInvoice.status === InvoiceStatus.PARTIALLY_PAID
+        ) {
+          throw new BadRequestException('Cannot edit a settled invoice purchase');
+        }
+        targetInvoiceId = targetInvoice._id.toString();
+      }
     }
 
-    if (
-      original.invoice &&
-      original.type === TransactionType.EXPENSE &&
-      original.account.toString() === updateData.account.toString()
-    ) {
-      const difference = updateData.amount - original.amount;
-      if (difference > 0) {
-        await this.invoicesService.incrementTotal(
-          original.invoice.toString(),
-          difference
-        );
-      } else if (difference < 0) {
-        await this.invoicesService.decrementTotal(
-          original.invoice.toString(),
-          -difference
-        );
+    updateData.invoice = targetInvoiceId
+      ? new Types.ObjectId(targetInvoiceId)
+      : null;
+    const originalInvoiceId = original.invoice?.toString();
+    const invoiceChanges: { id: string; amount: number }[] = [];
+    if (originalInvoiceId === targetInvoiceId) {
+      if (targetInvoiceId && updateData.amount !== original.amount) {
+        invoiceChanges.push({
+          id: targetInvoiceId,
+          amount: updateData.amount - original.amount,
+        });
       }
+    } else {
+      if (originalInvoiceId) {
+        invoiceChanges.push({ id: originalInvoiceId, amount: -original.amount });
+      }
+      if (targetInvoiceId) {
+        invoiceChanges.push({ id: targetInvoiceId, amount: updateData.amount });
+      }
+    }
+
+    const updated = await this.transactionRepository.update(id, updateData);
+    const appliedChanges: { id: string; amount: number }[] = [];
+    try {
+      for (const change of invoiceChanges) {
+        if (change.amount > 0) {
+          await this.invoicesService.incrementTotal(change.id, change.amount);
+        } else {
+          await this.invoicesService.decrementTotal(change.id, -change.amount);
+        }
+        appliedChanges.push(change);
+      }
+      await this.handleBalanceUpdatesOnTransactionUpdate(original, updateData);
+    } catch (err) {
+      for (const change of appliedChanges.reverse()) {
+        if (change.amount > 0) {
+          await this.invoicesService.decrementTotal(change.id, change.amount);
+        } else {
+          await this.invoicesService.incrementTotal(change.id, -change.amount);
+        }
+      }
+      await this.transactionRepository.update(id, {
+        description: original.description,
+        amount: original.amount,
+        date: original.date,
+        type: original.type,
+        category: original.category,
+        status: original.status,
+        account: original.account,
+        invoice: original.invoice ?? null,
+      });
+      throw err;
     }
 
     return updated;

@@ -140,6 +140,29 @@ describe('TransactionRepository', () => {
   // update
   // ---------------------------------------------------------------------------
   describe('update', () => {
+    it('persists the destination invoice link', async () => {
+      const invoice = new Types.ObjectId('000000000000000000000002');
+      const updated = { invoice, amount: 10000 };
+      MockModel.findByIdAndUpdate.mockReturnValue(withChain(updated));
+
+      expect(await repository.update('000000000000000000000001', updated)).toEqual(updated);
+      expect(MockModel.findByIdAndUpdate).toHaveBeenCalledWith(
+        '000000000000000000000001', updated, { new: true }
+      );
+    });
+
+    it('explicitly removes the invoice link when moving to a non-card account', async () => {
+      MockModel.findByIdAndUpdate.mockReturnValue(withChain({ invoice: undefined }));
+
+      await repository.update('000000000000000000000001', { invoice: null, amount: 10000 });
+
+      expect(MockModel.findByIdAndUpdate).toHaveBeenCalledWith(
+        '000000000000000000000001',
+        { $set: { amount: 10000 }, $unset: { invoice: 1 } },
+        { new: true }
+      );
+    });
+
     it('should call findByIdAndUpdate with {new: true}', async () => {
       const id = makeId().toString();
       const updated = makeTx({ description: 'Updated' });
@@ -256,6 +279,41 @@ describe('TransactionRepository', () => {
       const q = MockModel.find.mock.calls[0][0];
       expect(q.category).toBeInstanceOf(Types.ObjectId);
       expect(q.category.toString()).toBe(catId);
+    });
+  });
+
+  describe('transaction lookups', () => {
+    it.each([
+      ['findByAccount', 'account', '000000000000000000000001'],
+      ['findByCategory', 'category', '000000000000000000000002'],
+      ['findByStatus', 'status', TransactionStatus.PAID],
+      ['findByType', 'type', TransactionType.EXPENSE],
+    ] as const)('filters %s by the requested field', async (method, field, value) => {
+      const result = [{ amount: 10000 }];
+      MockModel.find.mockReturnValue(withChain(result));
+
+      expect(await repository[method](value)).toEqual(result);
+      expect(MockModel.find).toHaveBeenCalledWith({ [field]: value });
+    });
+
+    it('finds transactions within the invoice date range', async () => {
+      const start = new Date('2026-05-01T00:00:00Z');
+      const end = new Date('2026-05-31T23:59:59Z');
+      MockModel.find.mockReturnValue(withChain([]));
+
+      expect(await repository.findByDateRange(start, end)).toEqual([]);
+      expect(MockModel.find).toHaveBeenCalledWith({
+        date: { $gte: start, $lte: end },
+      });
+    });
+
+    it('finds descriptions with a case-insensitive partial match', async () => {
+      MockModel.find.mockReturnValue(withChain([]));
+
+      expect(await repository.findByDescription('Compra')).toEqual([]);
+      expect(MockModel.find).toHaveBeenCalledWith({
+        description: { $regex: 'Compra', $options: 'i' },
+      });
     });
   });
 

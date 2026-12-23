@@ -108,10 +108,18 @@ export class TransactionRepository {
 
   async update(
     id: string,
-    transaction: Partial<Transaction>
+    transaction: Omit<Partial<Transaction>, 'invoice'> & {
+      invoice?: Types.ObjectId | null;
+    }
   ): Promise<Transaction> {
+    // Mongoose ignores undefined fields; explicitly unset an obsolete invoice link.
+    const { invoice, ...fields } = transaction;
+    const update =
+      invoice === null
+        ? { $set: fields, $unset: { invoice: 1 } }
+        : transaction;
     return this.transactionModel
-      .findByIdAndUpdate(id, transaction, { new: true })
+      .findByIdAndUpdate(id, update, { new: true })
       .exec();
   }
 
