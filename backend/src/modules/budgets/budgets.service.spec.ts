@@ -8,6 +8,7 @@ import { CategoriesService } from '../categories/categories.service';
 import { TransactionsService } from '../transactions/transactions.service';
 import { CategoryType } from '../../entities/category.entity';
 import { TransactionType } from '../../entities/transaction.entity';
+import { IncomePlanRepository } from '../../repositories/income-plan.repository';
 
 describe('BudgetsService', () => {
   let service: BudgetsService;
@@ -18,6 +19,7 @@ describe('BudgetsService', () => {
   };
   let categoriesService: { findByType: Mock; findOne: Mock };
   let transactionsService: { findByMonth: Mock };
+  let incomePlanRepo: { findByMonth: Mock; upsert: Mock };
 
   beforeEach(async () => {
     budgetRepo = {
@@ -32,6 +34,7 @@ describe('BudgetsService', () => {
     transactionsService = {
       findByMonth: vi.fn(),
     };
+    incomePlanRepo = { findByMonth: vi.fn().mockResolvedValue(null), upsert: vi.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -39,6 +42,7 @@ describe('BudgetsService', () => {
         { provide: BudgetRepository, useValue: budgetRepo },
         { provide: CategoriesService, useValue: categoriesService },
         { provide: TransactionsService, useValue: transactionsService },
+        { provide: IncomePlanRepository, useValue: incomePlanRepo },
       ],
     }).compile();
 
@@ -127,6 +131,44 @@ describe('BudgetsService', () => {
       await expect(service.getOverview('2026-13')).rejects.toThrow(
         BadRequestException
       );
+    });
+
+    it('projects the greater of planned income and paid income, excluding reversals and unpaid income', async () => {
+      budgetRepo.findByMonth.mockResolvedValue([]);
+      categoriesService.findByType.mockResolvedValue([]);
+      incomePlanRepo.findByMonth.mockResolvedValue({ amount: 10000 });
+      transactionsService.findByMonth.mockResolvedValue([
+        { type: 'income', status: 'paid', amount: 12000 },
+        { type: 'income', status: 'unpaid', amount: 30000 },
+        { type: 'income', status: 'paid', amount: 40000, isReversal: true },
+        { type: 'expense', status: 'paid', amount: 50000 },
+      ]);
+      expect(await service.getOverview('2026-09')).toMatchObject({
+        incomePlan: 10000, incomeReceived: 12000, incomeProjection: 12000,
+      });
+      incomePlanRepo.findByMonth.mockResolvedValue({ amount: 15000 });
+      expect((await service.getOverview('2026-09')).incomeProjection).toBe(15000);
+      incomePlanRepo.findByMonth.mockResolvedValue(null);
+      expect(await service.getOverview('2026-09')).toMatchObject({
+        incomePlan: null, incomeReceived: 12000, incomeProjection: 12000,
+      });
+    });
+  });
+
+  describe('upsertIncomePlan', () => {
+    it('stores reais as cents and accepts zero', async () => {
+      await service.upsertIncomePlan({ month: '2026-09', amount: 123.45 });
+      expect(incomePlanRepo.upsert).toHaveBeenCalledWith('2026-09', 12345);
+      await service.upsertIncomePlan({ month: '2026-09', amount: 0 });
+      expect(incomePlanRepo.upsert).toHaveBeenCalledWith('2026-09', 0);
+    });
+
+    it('rejects invalid months and amounts', async () => {
+      for (const amount of [-1, NaN, Infinity, 1.234, 10000000000]) {
+        await expect(service.upsertIncomePlan({ month: '2026-09', amount })).rejects.toThrow(BadRequestException);
+      }
+      await expect(service.upsertIncomePlan({ month: '2026-13', amount: 1 })).rejects.toThrow(BadRequestException);
+      expect(incomePlanRepo.upsert).not.toHaveBeenCalled();
     });
   });
 

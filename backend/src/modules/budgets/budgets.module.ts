@@ -6,14 +6,19 @@ import { Budget, BudgetSchema } from '../../entities/budget.entity';
 import { BudgetRepository } from '../../repositories/budget.repository';
 import { CategoriesModule } from '../categories/categories.module';
 import { TransactionsModule } from '../transactions/transactions.module';
+import { IncomePlan, IncomePlanSchema } from '../../entities/income-plan.entity';
+import { IncomePlanRepository } from '../../repositories/income-plan.repository';
 
 @Module({
   imports: [
-    MongooseModule.forFeature([{ name: Budget.name, schema: BudgetSchema }]),
+    MongooseModule.forFeature([
+      { name: Budget.name, schema: BudgetSchema },
+      { name: IncomePlan.name, schema: IncomePlanSchema },
+    ]),
     CategoriesModule,
     TransactionsModule,
   ],
   controllers: [BudgetsController],
-  providers: [BudgetsService, BudgetRepository],
+  providers: [BudgetsService, BudgetRepository, IncomePlanRepository],
 })
 export class BudgetsModule {}

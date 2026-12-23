@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { BudgetsService } from './budgets.service';
 import { UpsertBudgetDto } from './dto/upsert-budget.dto';
+import { UpsertIncomePlanDto } from './dto/upsert-income-plan.dto';
 
 @Controller('budgets')
 export class BudgetsController {
@@ -22,6 +23,11 @@ export class BudgetsController {
   @Put()
   upsert(@Body(ValidationPipe) upsertBudgetDto: UpsertBudgetDto) {
     return this.budgetsService.upsert(upsertBudgetDto);
+  }
+
+  @Put('income-plan')
+  upsertIncomePlan(@Body(ValidationPipe) dto: UpsertIncomePlanDto) {
+    return this.budgetsService.upsertIncomePlan(dto);
   }
 
   @Delete()

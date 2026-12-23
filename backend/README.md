@@ -52,6 +52,26 @@ npm run start:dev
 npm run start:prod
 ```
 
+## Dados fictícios para desenvolvimento
+
+Configure `NODE_ENV=development` e `MONGODB_URI` no ambiente ou no arquivo
+`backend/.env`. A URI deve apontar diretamente para `localhost`, `127.0.0.1`
+ou `::1`, e o nome do banco deve terminar em `_dev`, por exemplo:
+
+```bash
+MONGODB_URI=mongodb://localhost:27017/vero_finc_dev NODE_ENV=development npm run seed:dev
+```
+
+Execute o comando no diretório `backend`. É necessário que o MongoDB esteja
+acessível no endereço configurado; o Compose da raiz não publica sua porta no
+host por padrão. O script não cria usuários nem credenciais. Ele insere contas,
+categorias, transações, orçamentos e um pagamento agendado fictícios para o mês
+atual. Os valores monetários são persistidos em centavos.
+
+Por segurança, a execução é recusada se qualquer coleção financeira já contiver
+documentos. Uma falha durante a inserção pode deixar dados parciais; nesse caso,
+utilize outro banco de desenvolvimento vazio antes de tentar novamente.
+
 ## API Endpoints
 
 ### Categories

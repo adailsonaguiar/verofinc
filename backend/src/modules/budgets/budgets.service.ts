@@ -5,7 +5,9 @@ import { UpsertBudgetDto } from './dto/upsert-budget.dto';
 import { CategoriesService } from '../categories/categories.service';
 import { TransactionsService } from '../transactions/transactions.service';
 import { CategoryType } from '../../entities/category.entity';
-import { TransactionType } from '../../entities/transaction.entity';
+import { TransactionStatus, TransactionType } from '../../entities/transaction.entity';
+import { IncomePlanRepository } from '../../repositories/income-plan.repository';
+import { UpsertIncomePlanDto } from './dto/upsert-income-plan.dto';
 
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -19,6 +21,9 @@ export interface BudgetOverview {
   month: string;
   totalLimit: number | null;
   totalSpent: number;
+  incomePlan: number | null;
+  incomeReceived: number;
+  incomeProjection: number;
   items: BudgetCategoryItem[];
 }
 
@@ -27,7 +32,8 @@ export class BudgetsService {
   constructor(
     private readonly budgetRepository: BudgetRepository,
     private readonly categoriesService: CategoriesService,
-    private readonly transactionsService: TransactionsService
+    private readonly transactionsService: TransactionsService,
+    private readonly incomePlanRepository: IncomePlanRepository
   ) {}
 
   private currentMonth(): string {
@@ -47,16 +53,25 @@ export class BudgetsService {
 
     const [year, monthIndex] = targetMonth.split('-').map(Number);
 
-    const [budgets, categories, transactions] = await Promise.all([
+    const [budgets, categories, transactions, incomePlan] = await Promise.all([
       this.budgetRepository.findByMonth(targetMonth),
       this.categoriesService.findByType(CategoryType.EXPENSE),
       this.transactionsService.findByMonth(year, monthIndex),
+      this.incomePlanRepository.findByMonth(targetMonth),
     ]);
 
     const spentByCategory = new Map<string, number>();
     let totalSpent = 0;
+    let incomeReceived = 0;
 
     for (const tx of transactions) {
+      if (
+        tx.type === TransactionType.INCOME &&
+        tx.status === TransactionStatus.PAID &&
+        !tx.isReversal
+      ) {
+        incomeReceived += tx.amount || 0;
+      }
       if (
         tx.type !== TransactionType.EXPENSE ||
         (tx as any).isReversal ||
@@ -92,7 +107,22 @@ export class BudgetsService {
       spent: spentByCategory.get((category as any)._id.toString()) ?? 0,
     }));
 
-    return { month: targetMonth, totalLimit, totalSpent, items };
+    const plannedIncome = incomePlan?.amount ?? null;
+    return {
+      month: targetMonth, totalLimit, totalSpent, items,
+      incomePlan: plannedIncome,
+      incomeReceived,
+      incomeProjection: Math.max(plannedIncome ?? 0, incomeReceived),
+    };
+  }
+
+  async upsertIncomePlan(dto: UpsertIncomePlanDto) {
+    this.assertValidMonth(dto.month);
+    if (!Number.isFinite(dto.amount) || dto.amount < 0 || dto.amount > 9999999999.99 ||
+        Math.abs(dto.amount * 100 - Math.round(dto.amount * 100)) > 1e-5) {
+      throw new BadRequestException('Invalid income plan amount');
+    }
+    return this.incomePlanRepository.upsert(dto.month, Math.round(dto.amount * 100));
   }
 
   async upsert(dto: UpsertBudgetDto) {
